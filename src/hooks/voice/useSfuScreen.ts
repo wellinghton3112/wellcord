@@ -10,6 +10,7 @@ import {
   type RemoteTrackPublication,
   type RemoteParticipant,
   type LocalTrackPublication,
+  type LocalVideoTrack,
 } from "livekit-client";
 import { createClient } from "@/lib/supabase";
 import { sfuEnabled } from "@/lib/livekit";
@@ -193,6 +194,12 @@ export function useSfuScreen({ channelId, myIdRef, deafenedRef, watching }: Opti
     }
   }, [connect, unpublish]);
 
+  // Sender do vídeo da tela (para medir fps/resolução enviados)
+  const videoSender = useCallback((): RTCRtpSender | null => {
+    const t = pubsRef.current[0]?.track as LocalVideoTrack | undefined;
+    return t?.sender ?? null;
+  }, []);
+
   const setAudioMuted = useCallback((muted: boolean) => {
     audiosRef.current.forEach((el) => { el.muted = muted; });
   }, []);
@@ -215,5 +222,5 @@ export function useSfuScreen({ channelId, myIdRef, deafenedRef, watching }: Opti
     };
   }, [channelId, disconnect]);
 
-  return { available, streams, publish, unpublish, setAudioMuted, disconnect, identityRef };
+  return { available, streams, publish, unpublish, videoSender, setAudioMuted, disconnect, identityRef };
 }
