@@ -61,9 +61,13 @@ export default function DiscordClone() {
   const { servers: hookServers, selectedServer: hookSelectedServer, setSelectedServer: hookSetSelectedServer, selectedChannel: hookSelectedChannel, setSelectedChannel: hookSetSelectedChannel, currentServer, currentChannel, loading, connected: hookConnected, reload } = useServers(supabase, user);
 
   const roles = useRoles(supabase, currentServer?.id);
-  const isOwner = !currentServer?.owner_id || currentServer?.owner_id === user?.id;
+  // Estrito: servidor sem dono NÃO dá poderes de dono a todo mundo
+  const isOwner = !!currentServer?.owner_id && currentServer.owner_id === user?.id;
+  const myId = user?.id || "";
+  const canKickMembers = isOwner || roles.hasPermission(myId, "kick");
+  const canBanMembers = isOwner || roles.hasPermission(myId, "ban");
   const [systemMessages, setSystemMessages] = useState<SystemMessageData[]>([]);
-  const canModerate = isOwner || roles.hasPermission(user?.id || "", "manage_messages");
+  const canModerate = isOwner || roles.hasPermission(myId, "manage_messages");
   // Dono/moderadores ignoram slow mode (o trigger no banco também os isenta)
   const { channelMessages, input, setInput, handleSend, editMessage, deleteMessage, reactions, toggleReaction, replyTo, setReplyTo, pendingFile, setPendingFile, uploading, attachFile, hasMore, loadingOlder, loadOlder, loadingMessages } = useChannelMessages(supabase, user, username, selectedChannel, currentServer?.id, avatar, canModerate ? 0 : currentChannel?.slow_mode_seconds || 0);
   const chTyping = useTyping(supabase, user, username, selectedChannel ? `ch-${selectedChannel}` : null);
@@ -81,7 +85,7 @@ export default function DiscordClone() {
   const friends = useFriends(supabase, user);
   const { active } = useActiveNow(supabase, user, friends.friends.map((f) => f.user_id));
   const serverMgr = useServerManager(supabase, currentServer?.id, currentServer?.owner_id);
-  const { pins, pinnedIds, canPin, togglePin: rawTogglePin } = usePins(supabase, user, selectedChannel, isOwner);
+  const { pins, pinnedIds, canPin, togglePin: rawTogglePin } = usePins(supabase, user, selectedChannel, canModerate);
   const togglePin = useCallback((msgId: string) => {
     const isPinned = pinnedIds.has(msgId);
     rawTogglePin(msgId);
@@ -148,7 +152,18 @@ export default function DiscordClone() {
     (v) => useModalStore.getState()[v ? "openModal" : "closeModal"]("showCreateServerModal"),
     (v) => useModalStore.getState()[v ? "openModal" : "closeModal"]("showCreateChannelModal"),
   );
-  const { status: presenceStatus, setStatus: setPresenceStatus, onlineMembers, allProfiles } = usePresence(supabase, user, username, avatar);
+  const { status: presenceStatus, onlineMembers, allProfiles } = usePresence(supabase, user, username, avatar);
+  // Lista de membros/menções do servidor atual (antes mostrava TODOS os usuários do app).
+  // Servidores legados abertos (sem membros) continuam com a lista global.
+  const scopedToServer = viewMode === "server" && serverMgr.members.length > 0;
+  const memberIds = useMemo(() => new Set(serverMgr.members.map((m) => m.user_id)), [serverMgr.members]);
+  const sidebarOnline = scopedToServer ? onlineMembers.filter((m) => memberIds.has(m.id)) : onlineMembers;
+  const sidebarProfiles = useMemo(
+    () => scopedToServer
+      ? serverMgr.members.map((m) => ({ id: m.user_id, username: m.username, avatar: m.avatar, status: "offline" as const }))
+      : allProfiles,
+    [scopedToServer, serverMgr.members, allProfiles],
+  );
   const {
     dmConversations,
     dmMessages, dmInput, setDmInput, handleDMSend, editDMMessage, deleteDMMessage,
@@ -323,7 +338,15 @@ export default function DiscordClone() {
         const { data } = supabase.storage.from("avatars").getPublicUrl(path);
         avatarUrl = data.publicUrl;
       }
-      await supabase.from("profiles").update({ username, avatar: avatarUrl, bio, status_text: statusText }).eq("id", user.id);
+      const cleanName = username.trim();
+      if (!cleanName) { uiToast("Escolha um nome de usuário"); return; }
+      // Antes o erro era ignorado: o modal fechava como se tivesse salvo
+      const { error: profErr } = await supabase.from("profiles").update({ username: cleanName, avatar: avatarUrl, bio, status_text: statusText }).eq("id", user.id);
+      if (profErr) {
+        uiToast(profErr.code === "23505" ? "Esse nome de usuário já está em uso" : "Erro ao salvar perfil: " + profErr.message);
+        return;
+      }
+      setUsername(cleanName);
       setAvatar(avatarUrl || "😎");
       setAvatarFile(null);
       setAvatarRemoved(false);
@@ -404,6 +427,7 @@ export default function DiscordClone() {
         onLeaveServer={() => leaveServer(user?.id)}
         channelUnread={channelUnread}
         onOpenSettings={() => setShowSettings(true)}
+        canManageChannels={isOwner || roles.hasPermission(myId, "manage_channels")}
       />
 
       <ChatArea
@@ -446,7 +470,7 @@ export default function DiscordClone() {
         typingDM={dmTyping.typingUsers}
         onBlurChannel={chTyping.notifyStop}
         onBlurDM={dmTyping.notifyStop}
-        mentionCandidates={allProfiles}
+        mentionCandidates={sidebarProfiles}
         dmMentionCandidates={dmConversations.find((d) => d.id === selectedDM)?.participants || []}
         onViewProfile={openProfile}
         hasMore={hasMore}
@@ -469,12 +493,12 @@ export default function DiscordClone() {
 
       <MembersSidebar
         showMobileMembers={showMobileMembers}
-        onlineMembers={onlineMembers}
-        allProfiles={allProfiles}
+        onlineMembers={sidebarOnline}
+        allProfiles={sidebarProfiles}
         status={presenceStatus}
         onViewProfile={openProfile}
-        canKick={(uid) => isOwner || roles.hasPermission(user?.id || "", "kick")}
-        canBan={(uid) => isOwner || roles.hasPermission(user?.id || "", "ban")}
+        canKick={(uid) => canKickMembers && uid !== myId && uid !== currentServer?.owner_id && serverMgr.members.some((m) => m.user_id === uid)}
+        canBan={(uid) => canBanMembers && uid !== myId && uid !== currentServer?.owner_id && serverMgr.members.some((m) => m.user_id === uid)}
         onKick={(userId) => {
           const member = serverMgr.members.find(m => m.user_id === userId);
           if (member) serverMgr.kick(member, user?.id);
@@ -617,7 +641,7 @@ export default function DiscordClone() {
           pins={pins}
           onJump={jumpToMessage}
           onUnpin={togglePin}
-          canManage={isOwner}
+          canManage={canModerate}
           onClose={() => closeModal("showPinsModal")}
         />
       )}

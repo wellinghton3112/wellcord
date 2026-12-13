@@ -90,6 +90,7 @@ No painel do Supabase → SQL Editor, execute os arquivos `.sql` **nesta ordem**
 26. `supabase-webhooks.sql` — Webhooks de canal
 27. `supabase-webhooks-fix.sql` — Permite mensagens de bot (sem usuário) e restringe quem vê o token
 28. `supabase-slow-mode.sql` — Slow mode por canal (coluna + trigger que impõe o intervalo)
+29. `supabase-security-hardening.sql` — Fecha brechas de RLS (mensagens em nome de outros, entrar sem convite, DMs alheias), faz cargos valerem no banco e torna nomes de usuário únicos
 
 > ⚠️ **NÃO** execute `supabase-fix.sql` — está obsoleto.
 

@@ -274,14 +274,17 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
 
   const editMessage = async (id: string, content: string) => {
     if (!content.trim()) return;
-    const { error } = await supabase.from("messages").update({ content, edited_at: new Date().toISOString() }).eq("id", id);
+    // .select() revela quando a RLS negou (sem erro, 0 linhas afetadas)
+    const { data, error } = await supabase.from("messages").update({ content, edited_at: new Date().toISOString() }).eq("id", id).select("id");
     if (error) { logger.error("Falha ao editar mensagem", "useChannelMessages", { error: error.message }); toast("Erro ao editar: " + error.message); }
+    else if (!data?.length) toast("Sem permissão para isso (ou já foi removido).");
   };
 
   const deleteMessage = async (id: string) => {
     if (!(await confirmDialog("Excluir esta mensagem?", { confirmLabel: "Excluir" }))) return;
-    const { error } = await supabase.from("messages").delete().eq("id", id);
+    const { data, error } = await supabase.from("messages").delete().eq("id", id).select("id");
     if (error) { logger.error("Falha ao excluir mensagem", "useChannelMessages", { error: error.message }); toast("Erro ao excluir: " + error.message); }
+    else if (!data?.length) toast("Sem permissão para isso (ou já foi removido).");
   };
 
   const toggleReaction = async (messageId: string, emoji: string) => {

@@ -39,7 +39,7 @@ export function useServerActions(
     setNewServerPreview("");
     setShowCreateServerModal(true);
   };
-  const canManage = (s: Server) => !s.owner_id || s.owner_id === userId;
+  const canManage = (s: Server) => !!s.owner_id && s.owner_id === userId;
 
   const openEditServer = (s: Server) => {
     if (!canManage(s)) { toast("Só o dono do servidor pode editar."); return; }
@@ -119,8 +119,9 @@ export function useServerActions(
 
   const deleteChannel = async (channelId: string, channelName: string) => {
     if (!(await confirmDialog(`Excluir canal #${channelName}? Mensagens serão perdidas.`, { confirmLabel: "Excluir" }))) return;
-    const { error } = await supabase.from("channels").delete().eq("id", channelId);
+    const { data, error } = await supabase.from("channels").delete().eq("id", channelId).select("id");
     if (error) toast(error.message);
+    else if (!data?.length) toast("Sem permissão para isso (ou já foi removido).");
     else if (selectedChannel === channelId) {
       const next = currentServer?.channels.find((c) => c.id !== channelId);
       if (next) setSelectedChannel(next.id);

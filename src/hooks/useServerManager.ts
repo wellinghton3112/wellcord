@@ -77,20 +77,21 @@ export function useServerManager(supabase: any, serverId: string | undefined, ow
     if (target.user_id === myId) { toast("Você não pode se remover — use Sair."); return; }
     if (target.user_id === ownerId) { toast("Não dá para remover o dono."); return; }
     if (!(await confirmDialog(`Remover ${target.username} do servidor?`, { confirmLabel: "Remover" }))) return;
-    const { error } = await supabase.from("server_members").delete().eq("server_id", serverId).eq("user_id", target.user_id);
+    const { data, error } = await supabase.from("server_members").delete().eq("server_id", serverId).eq("user_id", target.user_id).select("user_id");
     if (error) toast(error.message);
-    else load();
+    else if (!data?.length) toast("Sem permissão para isso (ou já foi removido).");
+    else { toast(`${target.username} foi removido.`, "success"); load(); }
   };
 
   const ban = async (target: ServerMember, myId: string | undefined) => {
     if (target.user_id === myId) { toast("Você não pode se banir."); return; }
     if (target.user_id === ownerId) { toast("Não dá para banir o dono."); return; }
     if (!(await confirmDialog(`Banir ${target.username} do servidor? Eles não poderão entrar novamente.`, { confirmLabel: "Banir", danger: true }))) return;
-    const { error: banErr } = await supabase.from("server_bans").insert({ server_id: serverId, user_id: target.user_id, banned_by: myId, reason: "Banido pelo dono" });
+    const { error: banErr } = await supabase.from("server_bans").insert({ server_id: serverId, user_id: target.user_id, banned_by: myId, reason: "Banido pela moderação" });
     if (banErr) { toast(banErr.message); return; }
     const { error } = await supabase.from("server_members").delete().eq("server_id", serverId).eq("user_id", target.user_id);
     if (error) toast(error.message);
-    else { toast(`${target.username} foi banido.`); load(); }
+    else { toast(`${target.username} foi banido.`, "success"); load(); }
   };
 
   const unban = async (userId: string) => {
