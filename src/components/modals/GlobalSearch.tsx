@@ -34,18 +34,24 @@ export default function GlobalSearch({ supabase, servers, onJump, onClose }: Pro
 
   useEffect(() => {
     if (!query.trim()) { setResults([]); return; }
+    let cancelled = false;
     const timer = setTimeout(async () => {
       setLoading(true);
       const channelIds = servers.flatMap((s) => s.channels.map((c) => c.id));
       if (channelIds.length === 0) { setLoading(false); return; }
 
-      const { data } = await supabase
+      // Escapa curingas do LIKE para buscar o texto literal (ex.: "100%")
+      const term = query.trim().replace(/[%_\\]/g, (c) => `\\${c}`);
+      // A coluna é "username" (antes pedia "user", que não existe: a busca sempre falhava)
+      const { data, error } = await supabase
         .from("messages")
-        .select("id, content, user, avatar, channel_id, created_at")
+        .select("id, content, username, avatar, channel_id, created_at")
         .in("channel_id", channelIds)
-        .ilike("content", `%${query}%`)
+        .ilike("content", `%${term}%`)
         .order("created_at", { ascending: false })
         .limit(30);
+      if (cancelled) return;
+      if (error) console.warn("[search]", error.message);
 
       if (data) {
         const enriched = data.map((m: any) => {
@@ -55,7 +61,7 @@ export default function GlobalSearch({ supabase, servers, onJump, onClose }: Pro
             const ch = s.channels.find((c) => c.id === m.channel_id);
             if (ch) { channelName = ch.name; serverId = s.id; break; }
           }
-          return { ...m, channel_name: channelName, server_id: serverId };
+          return { ...m, user: m.username, channel_name: channelName, server_id: serverId };
         });
         setResults(enriched);
         setSelectedIdx(0);
@@ -63,7 +69,7 @@ export default function GlobalSearch({ supabase, servers, onJump, onClose }: Pro
       setLoading(false);
     }, 300);
 
-    return () => clearTimeout(timer);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, [query, servers, supabase]);
 
   const handleSelect = (r: SearchResult) => {

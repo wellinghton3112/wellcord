@@ -1,6 +1,7 @@
 "use client";
 import { Hash, Volume2 } from "lucide-react";
 import { ModalShell } from "@/components/ModalShell";
+import { SLOW_MODE_OPTIONS, formatSlowMode } from "@/lib/slow-mode";
 
 type Props = {
   serverName?: string;
@@ -15,6 +16,8 @@ type Props = {
   newChannelPreview: string;
   setNewChannelPreview: (v: string) => void;
   creatingChannel: boolean;
+  slowMode?: number;
+  setSlowMode?: (v: number) => void;
   onClose: () => void;
   onCreate: () => void;
 };
@@ -23,7 +26,7 @@ const ICONS = ["💬","🔥","🎮","🎵","📚","💡","🚀","😂","❤️",
 
 // Modal criar canal. Extraído de page.tsx sem mudança visual.
 export default function ChannelModal(props: Props) {
-  const { serverName, newChannelName, setNewChannelName, newChannelType, setNewChannelType, newChannelIcon, setNewChannelIcon, newChannelImage, setNewChannelImage, newChannelPreview, setNewChannelPreview, creatingChannel, onClose, onCreate } = props;
+  const { serverName, newChannelName, setNewChannelName, newChannelType, setNewChannelType, newChannelIcon, setNewChannelIcon, newChannelImage, setNewChannelImage, newChannelPreview, setNewChannelPreview, creatingChannel, slowMode = 0, setSlowMode, onClose, onCreate } = props;
   return (
     <ModalShell onClose={onClose}>
       <div className="p-6">
@@ -32,7 +35,7 @@ export default function ChannelModal(props: Props) {
         <div className="space-y-4">
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Nome do canal *</label>
-            <input value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} placeholder="ex: geral" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-white outline-none focus:border-accent" autoFocus />
+            <input value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} placeholder="ex: geral" onKeyDown={(e) => { if (e.key === "Enter" && newChannelName.trim() && !creatingChannel) onCreate(); }} className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-foreground outline-none focus:border-accent" autoFocus />
           </div>
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Tipo</label>
@@ -41,6 +44,15 @@ export default function ChannelModal(props: Props) {
               <button onClick={() => setNewChannelType("voice")} className={`flex-1 flex items-center justify-center gap-2 py-2 rounded border ${newChannelType === "voice" ? "bg-surface-active border-accent text-white" : "bg-surface border-input-bg text-zinc-400"}`}><Volume2 className="w-4 h-4" /> Voz</button>
             </div>
           </div>
+          {newChannelType === "text" && setSlowMode && (
+            <div>
+              <label className="text-xs font-bold text-zinc-300 uppercase" htmlFor="slow-mode">Slow mode</label>
+              <select id="slow-mode" value={slowMode} onChange={(e) => setSlowMode(Number(e.target.value))} className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-foreground outline-none focus:border-accent">
+                {SLOW_MODE_OPTIONS.map((v) => <option key={v} value={v}>{formatSlowMode(v)}</option>)}
+              </select>
+              <p className="text-[11px] text-zinc-400 mt-1">Intervalo mínimo entre mensagens de cada membro. Dono e moderadores ficam isentos.</p>
+            </div>
+          )}
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Ícone predefinido</label>
             <div className="grid grid-cols-8 gap-2 mt-2">

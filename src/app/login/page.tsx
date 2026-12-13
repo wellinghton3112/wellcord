@@ -23,6 +23,9 @@ export default function LoginPage() {
 
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
+    // Para onde voltar após o login (ex.: /join/CODIGO). Só caminhos internos.
+    const raw = new URLSearchParams(window.location.search).get("next") || "/";
+    const next = raw.startsWith("/") && !raw.startsWith("//") && !raw.startsWith("/\\") ? raw : "/";
     setError("");
     setLoading(true);
     try {
@@ -36,12 +39,12 @@ export default function LoginPage() {
         if (error) throw error;
         // Se confirmação de email estiver desabilitada, já loga
         const { error: loginErr } = await supabase.auth.signInWithPassword({ email, password });
-        if (!loginErr) router.push("/");
+        if (!loginErr) router.push(next);
         else setError("Conta criada! Verifique seu email para confirmar e depois faça login.");
       } else {
         const { error } = await supabase.auth.signInWithPassword({ email, password });
         if (error) throw error;
-        router.push("/");
+        router.push(next);
       }
     } catch (err: any) {
       setError(err.message);

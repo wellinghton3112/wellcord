@@ -27,6 +27,7 @@ function toMessage(r: any): Message {
     timestamp: formatTime(r.created_at),
     channelId: r.channel_id,
     created_at: r.created_at,
+    edited_at: r.edited_at || null,
     reply_to: r.reply_to || null,
     reply_user: r.reply_user || null,
     reply_content: r.reply_content || null,
@@ -50,13 +51,15 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
   const [uploading, setUploading] = useState(false);
   const [hasMore, setHasMore] = useState(true);
   const [loadingOlder, setLoadingOlder] = useState(false);
+  // Canal cuja carga inicial já terminou (evita usar estado do canal anterior)
+  const [loadedChannel, setLoadedChannel] = useState<string | null>(null);
   const messagesRef = useRef<Message[]>([]);
   messagesRef.current = messages;
 
   // Carregar mensagens do canal selecionado + Realtime
   useEffect(() => {
     if (!selectedChannel || selectedChannel.startsWith("fallback")) return;
-    let channelSub: any;
+    let cancelled = false;
     setPendingFile(null);
     setReplyTo(null);
     setHasMore(true);
@@ -64,6 +67,8 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
     async function loadMessages() {
       // Últimas 100 (desc + inverte): antes pegava as 100 MAIS ANTIGAS
       const { data } = await supabase.from("messages").select("*").eq("channel_id", selectedChannel).order("created_at", { ascending: false }).limit(PAGE);
+      if (cancelled) return;
+      setLoadedChannel(selectedChannel); // mesmo em erro: não deixa o skeleton eterno
       if (data) {
         const asc = [...data].reverse();
         setMessages((prev) => {
@@ -74,7 +79,7 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
         const ids = asc.map((r: any) => r.id);
         if (ids.length > 0) {
           const { data: reacts } = await supabase.from("message_reactions").select("message_id, user_id, emoji").in("message_id", ids);
-          setReactions(groupReactions((reacts || []) as any[], user?.id));
+          if (!cancelled) setReactions(groupReactions((reacts || []) as any[], user?.id));
         } else {
           setReactions({});
         }
@@ -82,19 +87,17 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
     }
     loadMessages();
 
-    channelSub = supabase
+    const channelSub = supabase
       .channel(`messages-${selectedChannel}`)
       .on("postgres_changes", { event: "INSERT", schema: "public", table: "messages", filter: `channel_id=eq.${selectedChannel}` }, (payload: any) => {
         const r = payload.new;
-        setMessages((prev) => {
-          if (prev.some((m) => m.id === r.id)) return prev;
-          return [...prev, { id: r.id, user: r.username, user_id: r.user_id, avatar: r.avatar || "😎", color: r.color || "var(--accent)", content: r.content, timestamp: formatTime(r.created_at), channelId: r.channel_id, created_at: r.created_at, reply_to: r.reply_to || null, reply_user: r.reply_user || null, reply_content: r.reply_content || null, mentions: r.mentions || [], file_url: r.file_url || null, file_name: r.file_name || null, file_type: r.file_type || null }];
-        });
+        // toMessage preserva metadata/embeds (webhooks) que antes só apareciam após recarregar
+        setMessages((prev) => (prev.some((m) => m.id === r.id) ? prev : [...prev, toMessage(r)]));
       })
       .on("postgres_changes", { event: "UPDATE", schema: "public", table: "messages" }, (payload: any) => {
         const r = payload.new;
         if (!r || r.channel_id !== selectedChannel) return;
-        setMessages((prev) => prev.map((m) => (m.id === r.id ? { ...m, content: r.content } : m)));
+        setMessages((prev) => prev.map((m) => (m.id === r.id ? { ...m, content: r.content, edited_at: r.edited_at || m.edited_at || null } : m)));
       })
       .on("postgres_changes", { event: "DELETE", schema: "public", table: "messages" }, (payload: any) => {
         const old = payload.old;
@@ -103,7 +106,7 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
       })
       .subscribe();
 
-    return () => { if (channelSub) supabase.removeChannel(channelSub); };
+    return () => { cancelled = true; if (channelSub) supabase.removeChannel(channelSub); };
   }, [selectedChannel, supabase]);
 
   // Histórico: busca 100 anteriores à mais antiga carregada. Retorna quantas vieram.
@@ -142,29 +145,36 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
     }
   };
 
-  const refreshReactions = async () => {
-    const { data } = await supabase.from("messages").select("id").eq("channel_id", selectedChannel).limit(100);
-    const ids = (data || []).map((r: any) => r.id);
-    if (ids.length === 0) { setReactions({}); return; }
-    const { data: reacts } = await supabase.from("message_reactions").select("message_id, user_id, emoji").in("message_id", ids);
-    setReactions(groupReactions((reacts || []) as any[], user?.id));
+  // Recarrega reações só da mensagem afetada. Antes buscava 100 ids arbitrários
+  // do canal e SUBSTITUÍA o mapa inteiro: reações de mensagens antigas sumiam.
+  const refreshReactions = async (messageId?: string) => {
+    if (!messageId) return;
+    if (!messagesRef.current.some((m) => m.id === messageId && m.channelId === selectedChannel)) return;
+    const { data: reacts } = await supabase.from("message_reactions").select("message_id, user_id, emoji").eq("message_id", messageId);
+    const grouped = groupReactions((reacts || []) as any[], user?.id);
+    setReactions((prev) => {
+      const next = { ...prev };
+      if (grouped[messageId]) next[messageId] = grouped[messageId];
+      else delete next[messageId];
+      return next;
+    });
   };
 
   // Reações em canal separado: se a tabela não existir (migration pendente),
   // só esse canal falha — as mensagens seguem vivas
   useEffect(() => {
     if (!selectedChannel || selectedChannel.startsWith("fallback")) return;
-    let reactSub: any;
-    reactSub = supabase
+    const reactSub = supabase
       .channel(`reactions-${selectedChannel}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "message_reactions" }, () => refreshReactions())
-      .on("postgres_changes", { event: "DELETE", schema: "public", table: "message_reactions" }, () => refreshReactions())
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "message_reactions" }, (p: any) => refreshReactions(p.new?.message_id))
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "message_reactions" }, (p: any) => refreshReactions(p.old?.message_id))
       .subscribe();
     return () => { if (reactSub) supabase.removeChannel(reactSub); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedChannel, supabase]);
 
   const channelMessages = messages.filter((m) => m.channelId === selectedChannel);
+  const loadingMessages = !!selectedChannel && loadedChannel !== selectedChannel;
 
   const attachFile = async (file: File) => {
     if (!user || !serverId) return;
@@ -286,5 +296,5 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
     }
   };
 
-  return { messages, channelMessages, input, setInput, handleSend, editMessage, deleteMessage, reactions, toggleReaction, replyTo, setReplyTo, pendingFile, setPendingFile, uploading, attachFile, hasMore, loadingOlder, loadOlder };
+  return { messages, channelMessages, input, setInput, handleSend, editMessage, deleteMessage, reactions, toggleReaction, replyTo, setReplyTo, pendingFile, setPendingFile, uploading, attachFile, hasMore, loadingOlder, loadOlder, loadingMessages };
 }

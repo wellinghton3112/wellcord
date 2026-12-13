@@ -1,5 +1,5 @@
 "use client";
-import React from "react";
+import React, { useState } from "react";
 
 type Token =
   | { type: "text"; content: string }
@@ -7,12 +7,14 @@ type Token =
   | { type: "italic"; content: string }
   | { type: "strikethrough"; content: string }
   | { type: "code"; content: string }
+  | { type: "spoiler"; content: string }
   | { type: "codeblock"; content: string; lang?: string };
 
 function parseInline(text: string): Token[] {
   const tokens: Token[] = [];
   // Order matters: code first (to avoid parsing inside code), then bold, italic, strikethrough
-  const regex = /(```[\s\S]*?```)|(`[^`]+`)|(\*\*\*[^*]+\*\*\*)|(\*\*[^*]+\*\*)|(\*[^*]+\*)|(__[^_]+__)|(_[^_]+_)|(\*\*[^*]+\*\*)|(~~[^~]+~~)/g;
+  // _itálico_ exige limite de palavra: senão nomes como "meu_nome_aqui" viravam itálico
+  const regex = /(```[\s\S]*?```)|(`[^`]+`)|(\*\*\*[^*]+\*\*\*)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*)|(__[^_]+__)|(?<![A-Za-z0-9])(_[^_\s][^_]*_)(?![A-Za-z0-9])|(\|\|[^|]+\|\|)|(~~[^~]+~~)/g;
   let last = 0;
   let m: RegExpExecArray | null;
 
@@ -42,7 +44,7 @@ function parseInline(text: string): Token[] {
     } else if (m[7]) {
       tokens.push({ type: "italic", content: m[7].slice(1, -1) });
     } else if (m[8]) {
-      tokens.push({ type: "bold", content: m[8].slice(2, -2) });
+      tokens.push({ type: "spoiler", content: m[8].slice(2, -2) });
     } else if (m[9]) {
       tokens.push({ type: "strikethrough", content: m[9].slice(2, -2) });
     }
@@ -89,6 +91,45 @@ export function parseMarkdown(text: string): Token[] {
   return tokens;
 }
 
+const URL_SPLIT = /(https?:\/\/[^\s<>"')\]]+)/g;
+
+// Texto comum: URLs viram links clicáveis; o resto passa pelo mentionize
+function renderText(text: string, mentionize?: (text: string) => React.ReactNode): React.ReactNode {
+  const parts = text.split(URL_SPLIT);
+  if (parts.length === 1) return mentionize ? mentionize(text) : text;
+  return parts.map((p, i) => {
+    if (i % 2 === 1) {
+      // Pontuação final não faz parte do link ("veja https://x.com.")
+      const m = p.match(/^(.*?)([.,!?)]*)$/);
+      const href = m?.[1] || p;
+      const tail = m?.[2] || "";
+      return (
+        <React.Fragment key={i}>
+          <a href={href} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline break-all" onClick={(e) => e.stopPropagation()}>{href}</a>
+          {tail}
+        </React.Fragment>
+      );
+    }
+    return p ? <React.Fragment key={i}>{mentionize ? mentionize(p) : p}</React.Fragment> : null;
+  });
+}
+
+function Spoiler({ children }: { children: React.ReactNode }) {
+  const [shown, setShown] = useState(false);
+  return (
+    <span
+      role="button"
+      tabIndex={0}
+      aria-label={shown ? undefined : "Spoiler — clique para revelar"}
+      onClick={(e) => { e.stopPropagation(); setShown(true); }}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") setShown(true); }}
+      className={`rounded px-0.5 transition-colors ${shown ? "bg-surface-active" : "bg-zinc-600 text-transparent cursor-pointer select-none hover:bg-zinc-500"}`}
+    >
+      {children}
+    </span>
+  );
+}
+
 export function MarkdownText({ text, className, mentionize }: { text: string; className?: string; mentionize?: (text: string) => React.ReactNode }) {
   const tokens = parseMarkdown(text);
 
@@ -100,6 +141,8 @@ export function MarkdownText({ text, className, mentionize }: { text: string; cl
             return <strong key={i} className="font-bold">{t.content}</strong>;
           case "italic":
             return <em key={i} className="italic">{t.content}</em>;
+          case "spoiler":
+            return <Spoiler key={i}>{t.content}</Spoiler>;
           case "strikethrough":
             return <del key={i} className="line-through text-zinc-400">{t.content}</del>;
           case "code":
@@ -118,7 +161,7 @@ export function MarkdownText({ text, className, mentionize }: { text: string; cl
               </pre>
             );
           default:
-            return mentionize ? <span key={i}>{mentionize(t.content)}</span> : <span key={i}>{t.content}</span>;
+            return <span key={i}>{renderText(t.content, mentionize)}</span>;
         }
       })}
     </span>

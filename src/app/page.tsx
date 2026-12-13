@@ -34,7 +34,6 @@ import { toast as uiToast } from "@/lib/ui";
 import { VoiceProvider } from "@/context/VoiceContext";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { useRouter } from "next/navigation";
-import { useAuth } from "@/hooks/useAuth";
 import { usePresence } from "@/hooks/usePresence";
 import { useServers } from "@/hooks/useServers";
 import { useChannelMessages } from "@/hooks/useChannelMessages";
@@ -55,13 +54,18 @@ export default function DiscordClone() {
 
   // Stores
   const { viewMode, setViewMode, servers, selectedServer, setSelectedServer, selectedChannel, setSelectedChannel, selectedDM, setSelectedDM, showMobileSidebar, setShowMobileSidebar, showMobileMembers, setShowMobileMembers, connected } = useAppStore();
-  const { showCreateServerModal, showCreateChannelModal, editingServer, showNewDMModal, showJoinModal, joinCode, setJoinCode, joining, setJoining, showUsernameModal, viewProfile, setViewProfile, showMembersModal, showRolesModal, showWebhooksModal, showPinsModal, showPollModal, showStatusMenu, setShowStatusMenu, openCreateServer, openEditServer, closeModal } = useModalStore();
+  const { showCreateServerModal, showCreateChannelModal, showNewDMModal, showJoinModal, joinCode, setJoinCode, joining, setJoining, showUsernameModal, viewProfile, setViewProfile, showMembersModal, showRolesModal, showWebhooksModal, showPinsModal, showPollModal, closeModal } = useModalStore();
   const { user, username, setUsername, avatar, setAvatar, avatarFile, setAvatarFile, avatarRemoved, setAvatarRemoved, bio, setBio, statusText, setStatusText, status, setStatus } = useProfileStore();
 
   // Hooks
   const { servers: hookServers, selectedServer: hookSelectedServer, setSelectedServer: hookSetSelectedServer, selectedChannel: hookSelectedChannel, setSelectedChannel: hookSetSelectedChannel, currentServer, currentChannel, loading, connected: hookConnected, reload } = useServers(supabase, user);
 
-  const { channelMessages, input, setInput, handleSend, editMessage, deleteMessage, reactions, toggleReaction, replyTo, setReplyTo, pendingFile, setPendingFile, uploading, attachFile, hasMore, loadingOlder, loadOlder } = useChannelMessages(supabase, user, username, selectedChannel, currentServer?.id, avatar, currentChannel?.slow_mode_seconds || 0);
+  const roles = useRoles(supabase, currentServer?.id);
+  const isOwner = !currentServer?.owner_id || currentServer?.owner_id === user?.id;
+  const [systemMessages, setSystemMessages] = useState<SystemMessageData[]>([]);
+  const canModerate = isOwner || roles.hasPermission(user?.id || "", "manage_messages");
+  // Dono/moderadores ignoram slow mode (o trigger no banco também os isenta)
+  const { channelMessages, input, setInput, handleSend, editMessage, deleteMessage, reactions, toggleReaction, replyTo, setReplyTo, pendingFile, setPendingFile, uploading, attachFile, hasMore, loadingOlder, loadOlder, loadingMessages } = useChannelMessages(supabase, user, username, selectedChannel, currentServer?.id, avatar, canModerate ? 0 : currentChannel?.slow_mode_seconds || 0);
   const chTyping = useTyping(supabase, user, username, selectedChannel ? `ch-${selectedChannel}` : null);
 
   const sendChannel = () => { chTyping.notifyStop(); handleSend(); };
@@ -77,8 +81,6 @@ export default function DiscordClone() {
   const friends = useFriends(supabase, user);
   const { active } = useActiveNow(supabase, user, friends.friends.map((f) => f.user_id));
   const serverMgr = useServerManager(supabase, currentServer?.id, currentServer?.owner_id);
-  const roles = useRoles(supabase, currentServer?.id);
-  const isOwner = !currentServer?.owner_id || currentServer?.owner_id === user?.id;
   const { pins, pinnedIds, canPin, togglePin: rawTogglePin } = usePins(supabase, user, selectedChannel, isOwner);
   const togglePin = useCallback((msgId: string) => {
     const isPinned = pinnedIds.has(msgId);
@@ -91,33 +93,61 @@ export default function DiscordClone() {
         username: username || "Usuário",
         target: isPinned ? `desfixou a mensagem de ${msg.user}` : `fixou a mensagem de ${msg.user}`,
         timestamp: new Date().toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" }),
+        at: new Date().toISOString(),
       }]);
     }
   }, [pinnedIds, rawTogglePin, channelMessages, username]);
   const { polls, createPoll, toggleVote, deletePoll } = usePolls(supabase, user, username, selectedChannel);
 
-  const jumpToMessage = async (id: string) => {
+  // Pular para uma mensagem (fixados, busca global, favoritos): carrega histórico
+  // do canal ATUAL até achar. Antes a busca global chamava loadOlder do canal
+  // anterior (closure antiga) 5x de uma vez e nunca encontrava a mensagem.
+  const [pendingJump, setPendingJump] = useState<string | null>(null);
+  const jumpAttempts = useRef(0);
+  const jumpToMessage = (id: string) => {
     closeModal("showPinsModal");
-    for (let i = 0; i < 5; i++) {
-      if (document.getElementById(`msg-${id}`)) break;
-      const got = await loadOlder();
-      if (!got) break;
-      await new Promise((r) => setTimeout(r, 150));
-    }
-    setTimeout(() => document.getElementById(`msg-${id}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 100);
+    jumpAttempts.current = 0;
+    setPendingJump(id);
   };
+  useEffect(() => {
+    if (!pendingJump) return;
+    const el = document.getElementById(`msg-${pendingJump}`);
+    if (el) {
+      const t = setTimeout(() => {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.add("msg-flash");
+        setTimeout(() => el.classList.remove("msg-flash"), 1600);
+      }, 80);
+      setPendingJump(null);
+      return () => clearTimeout(t);
+    }
+    if (loadingMessages || loadingOlder) return;
+    if (!hasMore || jumpAttempts.current >= 10) {
+      uiToast("Mensagem não encontrada no histórico carregado", "info");
+      setPendingJump(null);
+      return;
+    }
+    jumpAttempts.current += 1;
+    loadOlder();
+  }, [pendingJump, channelMessages, loadingMessages, loadingOlder, hasMore]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const pendingServer = useRef<string | null>(null);
   const {
     newChannelName, setNewChannelName, newChannelType, setNewChannelType,
     newChannelIcon, setNewChannelIcon, newChannelImage, setNewChannelImage,
     newChannelPreview, setNewChannelPreview, creatingChannel,
+    newChannelSlowMode, setNewChannelSlowMode, setChannelSlowMode,
     newServerName, setNewServerName, newServerIcon, setNewServerIcon,
     newServerImage, setNewServerImage, newServerPreview, setNewServerPreview,
-    creatingServer,
-    handleServerSave,
+    creatingServer, editingServer,
+    openCreateServer, openEditServer, handleServerSave,
     deleteServer, leaveServer, deleteChannel, createChannel, handleCreateChannel,
-  } = useServerActions(supabase, user?.id, servers, currentServer, selectedChannel, hookSetSelectedServer, hookSetSelectedChannel, (v) => useModalStore.getState().openModal("showCreateServerModal"), (v) => useModalStore.getState().openModal("showCreateChannelModal"));
+  } = useServerActions(
+    supabase, user?.id, servers, currentServer, selectedChannel, hookSetSelectedServer, hookSetSelectedChannel,
+    // Respeita o valor: antes sempre ABRIA o modal (inclusive ao tentar fechar após salvar)
+    (v) => useModalStore.getState()[v ? "openModal" : "closeModal"]("showCreateServerModal"),
+    (v) => useModalStore.getState()[v ? "openModal" : "closeModal"]("showCreateChannelModal"),
+  );
   const { status: presenceStatus, setStatus: setPresenceStatus, onlineMembers, allProfiles } = usePresence(supabase, user, username, avatar);
   const {
     dmConversations,
@@ -134,8 +164,6 @@ export default function DiscordClone() {
   const typeDM = (v: string) => { setDmInput(v); if (v) dmTyping.notifyTyping(); else dmTyping.notifyStop(); };
 
   // Notificações (menções + DMs): toast clicável que navega
-  const { toast, dismiss } = useNotify(supabase, user);
-
   const openToastRef = (ref: { kind: string; serverId?: string; channelId?: string; conversationId?: string } | null) => {
     if (!ref) return;
     if (ref.kind === "dm" && ref.conversationId) {
@@ -148,6 +176,8 @@ export default function DiscordClone() {
     }
   };
 
+  const { toast, dismiss } = useNotify(supabase, user, openToastRef);
+
   // Clique no toast NATIVO do Windows (app em 2º plano)
   useEffect(() => {
     if (window.wellcord?.notify) {
@@ -155,13 +185,13 @@ export default function DiscordClone() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const { channelUnread } = useChannelUnread(supabase, user, selectedChannel, viewMode);
+  const textChannelIds = useMemo(() => servers.flatMap((s) => s.channels.filter((c) => c.type === "text").map((c) => c.id)), [servers]);
+  const { channelUnread } = useChannelUnread(supabase, user, selectedChannel, viewMode, textChannelIds);
   const [showSettings, setShowSettings] = useState(false);
   const { settings: settingsState, setSettings: setSettingsState } = useSettings();
-  const [systemMessages, setSystemMessages] = useState<SystemMessageData[]>([]);
   const [showGlobalSearch, setShowGlobalSearch] = useState(false);
   const [showBookmarks, setShowBookmarks] = useState(false);
-  const { bookmarks: bookmarkEntries, toggle: toggleBookmark, remove: removeBookmark } = useBookmarks();
+  const { bookmarks: bookmarkEntries, remove: removeBookmark } = useBookmarks();
   const unreadByServer: Record<string, number> = {};
   for (const s of servers) {
     const total = s.channels.reduce((acc, c) => acc + (channelUnread[c.id] || 0), 0);
@@ -169,15 +199,7 @@ export default function DiscordClone() {
   }
 
   const openToast = () => {
-    if (!toast) return;
-    if (toast.kind === "dm" && toast.conversationId) {
-      setViewMode("dm");
-      setSelectedDM(toast.conversationId);
-    } else if (toast.kind === "channel" && toast.serverId && toast.channelId) {
-      setViewMode("server");
-      setSelectedServer(toast.serverId);
-      setSelectedChannel(toast.channelId);
-    }
+    openToastRef(toast);
     dismiss();
   };
 
@@ -429,6 +451,7 @@ export default function DiscordClone() {
         onViewProfile={openProfile}
         hasMore={hasMore}
         loadingOlder={loadingOlder}
+        loadingMessages={loadingMessages}
         onLoadOlder={loadOlder}
         dmHasMore={dmHasMore}
         dmLoadingOlder={dmLoadingOlder}
@@ -437,7 +460,8 @@ export default function DiscordClone() {
         canPinMsg={canPin}
         onTogglePin={togglePin}
         isOwner={isOwner}
-        canModerateMessages={isOwner || roles.hasPermission(user?.id || "", "manage_messages")}
+        canModerateMessages={canModerate}
+        onSetSlowMode={isOwner ? setChannelSlowMode : undefined}
         polls={polls}
         onToggleVote={toggleVote}
         onDeletePoll={deletePoll}
@@ -521,6 +545,8 @@ export default function DiscordClone() {
           newChannelPreview={newChannelPreview}
           setNewChannelPreview={setNewChannelPreview}
           creatingChannel={creatingChannel}
+          slowMode={newChannelSlowMode}
+          setSlowMode={setNewChannelSlowMode}
           onClose={() => closeModal("showCreateChannelModal")}
           onCreate={handleCreateChannel}
         />
@@ -632,13 +658,7 @@ export default function DiscordClone() {
             setViewMode("server");
             setSelectedServer(serverId);
             setSelectedChannel(channelId);
-            setTimeout(() => {
-              for (let i = 0; i < 5; i++) {
-                if (document.getElementById(`msg-${messageId}`)) break;
-                loadOlder();
-              }
-              setTimeout(() => document.getElementById(`msg-${messageId}`)?.scrollIntoView({ behavior: "smooth", block: "center" }), 300);
-            }, 200);
+            jumpToMessage(messageId);
           }}
           onClose={() => setShowGlobalSearch(false)}
         />
@@ -648,6 +668,12 @@ export default function DiscordClone() {
           bookmarks={bookmarkEntries}
           onRemove={removeBookmark}
           onClose={() => setShowBookmarks(false)}
+          onJump={(serverId, channelId, messageId) => {
+            setViewMode("server");
+            setSelectedServer(serverId);
+            setSelectedChannel(channelId);
+            jumpToMessage(messageId);
+          }}
         />
       )}
       <Toaster />

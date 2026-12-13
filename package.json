@@ -1,6 +1,6 @@
 {
   "name": "wellcord",
-  "version": "0.1.100",
+  "version": "0.1.101",
   "private": true,
   "main": "electron/main.js",
   "scripts": {
@@ -11,7 +11,8 @@
     "test:watch": "vitest",
     "lint": "eslint",
     "electron:dev": "electron ./electron/main.js",
-    "dist:win": "npm run build && electron-builder --win"
+    "dist:win": "npm run build && electron-builder --win",
+    "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
     "@supabase/ssr": "^0.12.5",

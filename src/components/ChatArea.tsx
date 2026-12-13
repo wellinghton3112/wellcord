@@ -1,9 +1,8 @@
 "use client";
 import { useEffect, useRef, useState, useMemo, useCallback } from "react";
-import type { RefObject } from "react";
 import {
-  Hash, Send, Smile, Gift, Sticker, Phone, Video, Pin, UserPlus, Menu,
-  Search, Inbox, HelpCircle, Plus, ChevronUp, ChevronDown, Loader2, BarChart3, X, Check, ArrowDown, Bookmark,
+  Hash, Send, Smile, Phone, Video, Pin, UserPlus, Menu,
+  Search, Plus, ChevronUp, ChevronDown, Loader2, BarChart3, X, Check, ArrowDown, Bookmark, Timer,
 } from "lucide-react";
 import type { Channel, DMConversation, DMMessage, Message, PendingFile, Poll, PresenceUser, ReactionMap, ReplyTarget } from "@/lib/chat-types";
 import type { TypingUser } from "@/hooks/useTyping";
@@ -19,11 +18,12 @@ import { useProfileStore } from "@/stores/useProfileStore";
 import { useChatSearch } from "@/hooks/chat/useChatSearch";
 import { useChatScroll } from "@/hooks/chat/useChatScroll";
 import { useMessageEdit } from "@/hooks/chat/useMessageEdit";
-import { ChatMessage, ChatDMMessage, ReplyPreview, TypingBar, MentionBox, mentionize, AttachmentBlock, SystemMessage } from "@/components/chat";
+import { ChatMessage, ChatDMMessage, ReplyPreview, TypingBar, MentionBox, mentionize, AttachmentBlock, SystemMessage, EmojiPicker } from "@/components/chat";
 import type { SystemMessageData } from "@/components/chat";
 import { useDropZone } from "@/hooks/chat/useDropZone";
 import { DropOverlay } from "@/components/DropOverlay";
 import { MAX_FILE_MB } from "@/lib/chat-types";
+import { SLOW_MODE_OPTIONS, formatSlowMode } from "@/lib/slow-mode";
 
 type Props = {
   dmConversations: DMConversation[];
@@ -70,6 +70,7 @@ type Props = {
   onViewProfile: (id: string) => void;
   hasMore: boolean;
   loadingOlder: boolean;
+  loadingMessages?: boolean;
   onLoadOlder: () => Promise<number>;
   dmHasMore: boolean;
   dmLoadingOlder: boolean;
@@ -79,6 +80,7 @@ type Props = {
   onTogglePin: (id: string) => void;
   isOwner: boolean;
   canModerateMessages?: boolean;
+  onSetSlowMode?: (channelId: string, seconds: number) => void;
   polls: Poll[];
   onToggleVote: (pollId: string, optionId: string) => void;
   onDeletePoll: (pollId: string) => void;
@@ -95,8 +97,8 @@ export default function ChatArea(props: Props) {
     pendingDmFile, uploadingDm, onAttachDmFile, onClearDmFile,
     typingChannel, typingDM, onBlurChannel, onBlurDM,
     mentionCandidates, dmMentionCandidates, onViewProfile,
-    hasMore, loadingOlder, onLoadOlder, dmHasMore, dmLoadingOlder, onLoadOlderDM,
-    pinnedIds, canPinMsg, onTogglePin, isOwner, canModerateMessages,
+    hasMore, loadingOlder, loadingMessages = false, onLoadOlder, dmHasMore, dmLoadingOlder, onLoadOlderDM,
+    pinnedIds, canPinMsg, onTogglePin, isOwner, canModerateMessages, onSetSlowMode,
     polls, onToggleVote, onDeletePoll,
   } = props;
 
@@ -106,6 +108,8 @@ export default function ChatArea(props: Props) {
   const dmOther = dmConversations.find((d) => d.id === selectedDM)?.otherUser;
 
   const [pickFor, setPickFor] = useState<string | null>(null);
+  const [composerEmoji, setComposerEmoji] = useState(false);
+  useEffect(() => { setComposerEmoji(false); }, [viewMode, selectedChannel, selectedDM]);
   const [cmdIdx, setCmdIdx] = useState(0);
   const slashSuggestions = useMemo(() => getCommandSuggestions(input), [input]);
   const showSlashMenu = input.startsWith("/") && slashSuggestions.length > 0;
@@ -199,7 +203,8 @@ export default function ChatArea(props: Props) {
   const feed = useMemo(() => [
     ...channelMessages.map((msg) => ({ kind: "msg" as const, at: msg.created_at || "", msg })),
     ...polls.map((poll) => ({ kind: "poll" as const, at: poll.created_at, poll })),
-    ...systemMessages.map((sys) => ({ kind: "system" as const, at: sys.timestamp, sys })),
+    // "at" é ISO; antes usava o horário formatado ("14:30"), que sempre ordenava antes das datas ISO
+    ...systemMessages.map((sys) => ({ kind: "system" as const, at: sys.at || "", sys })),
   ].sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0)), [channelMessages, polls, systemMessages]);
 
   const renderPoll = useCallback((poll: Poll) => {
@@ -344,10 +349,16 @@ export default function ChatArea(props: Props) {
               <ReplyPreview target={dmReplyTo} clear={() => setDmReplyTo(null)} />
               {pendingPreview(pendingDmFile, uploadingDm, onClearDmFile)}
               <MentionBox value={dmInput} candidates={dmMentionCandidates} apply={setDmInput} focusRef={dmInputRef} userId={userId} />
+              {composerEmoji && (
+                <div className="mb-1">
+                  <EmojiPicker messageId="composer" toggle={(_, e) => { setDmInput(dmInput + e); setTimeout(() => dmInputRef.current?.focus(), 0); }} onClose={() => setComposerEmoji(false)} />
+                </div>
+              )}
               <input ref={dmFileInputRef} type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onAttachDmFile(f); e.target.value = ""; }} />
               <div className="bg-surface rounded-lg flex items-center gap-2 px-3 py-2">
                 <button onClick={() => dmFileInputRef.current?.click()} className="w-7 h-7 rounded-full bg-zinc-500 flex items-center justify-center hover:bg-zinc-400 shrink-0" title="Anexar arquivo"><Plus className="w-4 h-4 text-[#383A40]" /></button>
                 <input ref={dmInputRef} value={dmInput} onChange={(e) => setDmInput(e.target.value)} onBlur={onBlurDM} onKeyDown={(e) => e.key === "Enter" && handleDMSend()} placeholder={`Mensagem para @${dmOther?.username || ""}`} className="flex-1 bg-transparent outline-none placeholder:text-zinc-400 text-[15px] min-w-0" />
+                <button onClick={() => setComposerEmoji((v) => !v)} title="Emoji" className={`shrink-0 ${composerEmoji ? "text-yellow-300" : "text-zinc-400 hover:text-yellow-300"}`}><Smile className="w-5 h-5" /></button>
                 <button onClick={handleDMSend} className="bg-accent hover:bg-accent-hover text-white p-1.5 rounded-full"><Send className="w-4 h-4" /></button>
               </div>
             </div>
@@ -359,11 +370,23 @@ export default function ChatArea(props: Props) {
             <button onClick={() => setShowMobileSidebar(true)} className="lg:hidden p-2 -ml-2 bg-surface hover:bg-surface-active rounded-lg"><Menu className="w-5 h-5" /></button>
             <Hash className="w-5 h-5 text-zinc-400" /><span className="font-bold">{currentChannel?.name}</span>
             <span className="w-px h-6 bg-border mx-2" />
-            <span className="text-sm text-zinc-400 truncate hidden sm:block">Canal de texto • Supabase Realtime ativo{currentChannel?.slow_mode_seconds ? ` • Slow mode: ${currentChannel.slow_mode_seconds}s` : ""}</span>
+            <span className="text-sm text-zinc-400 truncate hidden sm:block">Canal de texto{currentChannel?.slow_mode_seconds ? ` • Slow mode: ${formatSlowMode(currentChannel.slow_mode_seconds)}` : ""}</span>
+            {onSetSlowMode && currentChannel?.type === "text" && (
+              <label className="hidden md:flex items-center gap-1 text-zinc-400 hover:text-foreground" title="Slow mode do canal">
+                <Timer className="w-4 h-4" />
+                <select
+                  aria-label="Slow mode do canal"
+                  value={currentChannel.slow_mode_seconds || 0}
+                  onChange={(e) => onSetSlowMode(currentChannel.id, Number(e.target.value))}
+                  className="bg-transparent text-xs outline-none cursor-pointer"
+                >
+                  {SLOW_MODE_OPTIONS.map((v) => <option key={v} value={v} className="bg-surface text-foreground">{formatSlowMode(v)}</option>)}
+                </select>
+              </label>
+            )}
               <div className="ml-auto flex items-center gap-2 sm:gap-4 text-zinc-400">
                 <span title="Chamada de voz (em breve)"><Phone className="w-5 h-5 hidden md:block cursor-not-allowed opacity-50" /></span><span title="Chamada de vídeo (em breve)"><Video className="w-5 h-5 hidden md:block cursor-not-allowed opacity-50" /></span><button onClick={() => useModalStore.getState().openModal("showPinsModal")} title="Ver fixados"><Pin className="w-5 h-5 hidden md:block hover:text-foreground" /></button><button onClick={onShowBookmarks} title="Mensagens favoritas"><Bookmark className="w-5 h-5 hidden md:block hover:text-foreground" /></button><button onClick={onInvite} title="Convidar amigos"><UserPlus className="w-5 h-5 hover:text-foreground" /></button>
                 {searchBox("Buscar")}
-                <Inbox className="w-5 h-5" /><HelpCircle className="w-5 h-5" />
               </div>
           </div>
           <div
@@ -372,7 +395,7 @@ export default function ChatArea(props: Props) {
             className="flex-1 overflow-y-auto p-4 space-y-1 flex flex-col relative"
           >
             {loadingOlder && <p className="text-center text-xs text-zinc-400 py-2">Carregando mais...</p>}
-            {channelMessages.length === 0 && !loadingOlder && <MessageSkeleton count={6} />}
+            {loadingMessages && !inVoiceView && <MessageSkeleton count={6} />}
             {(inVoiceView || voiceActiveId) ? (
               <div className={inVoiceView ? "contents" : "hidden"}>
                 <VoiceChannel
@@ -404,7 +427,12 @@ export default function ChatArea(props: Props) {
                 </div>
                 {feed.map((item, idx) => {
                   const prev = idx > 0 ? feed[idx - 1] : null;
-                  const isGrouped = item.kind === "msg" && prev?.kind === "msg" && prev.msg.user_id === item.msg.user_id && (item.msg.created_at || "").slice(0, 10) === (prev.msg.created_at || "").slice(0, 10);
+                  // Agrupa mensagens seguidas do mesmo autor em até 7 min (como o Discord).
+                  // Webhooks com nomes diferentes não se agrupam (user_id nulo).
+                  const isGrouped = item.kind === "msg" && prev?.kind === "msg" && !!item.msg.user_id
+                    && prev.msg.user_id === item.msg.user_id
+                    && !item.msg.reply_to
+                    && Math.abs(new Date(item.msg.created_at || 0).getTime() - new Date(prev.msg.created_at || 0).getTime()) < 7 * 60 * 1000;
                   return item.kind === "poll" ? renderPoll(item.poll) :
                     item.kind === "system" ? <SystemMessage key={`sys-${item.sys.id}`} data={item.sys} /> : (
                     <ChatMessage
@@ -427,7 +455,7 @@ export default function ChatArea(props: Props) {
                       onReply={setReplyTo}
                       onToggleReaction={onToggleReaction}
                       onTogglePin={onTogglePin}
-                      onBookmark={(id) => { const msg = channelMessages.find((m) => m.id === id); if (msg) toggleBookmark({ id: msg.id, content: msg.content, user: msg.user, channelId: selectedChannel }, currentChannel?.name || ""); }}
+                      onBookmark={(id) => { const msg = channelMessages.find((m) => m.id === id); if (msg) toggleBookmark({ id: msg.id, content: msg.content, user: msg.user, channelId: selectedChannel, serverId: currentChannel?.server_id }, currentChannel?.name || ""); }}
                       isBookmarked={isBookmarked(item.msg.id)}
                       onViewProfile={onViewProfile}
                       scrollToMsg={channelScroll.scrollToMsg}
@@ -468,6 +496,11 @@ export default function ChatArea(props: Props) {
                   ))}
                 </div>
               )}
+              {composerEmoji && (
+                <div className="mb-1">
+                  <EmojiPicker messageId="composer" toggle={(_, e) => { setInput(input + e); setTimeout(() => channelInputRef.current?.focus(), 0); }} onClose={() => setComposerEmoji(false)} />
+                </div>
+              )}
               <input ref={fileInputRef} type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onAttachFile(f); e.target.value = ""; }} />
               <div className="bg-surface rounded-lg flex items-center gap-2 px-3 py-2">
                 <button onClick={() => fileInputRef.current?.click()} className="w-7 h-7 rounded-full bg-zinc-500 flex items-center justify-center hover:bg-zinc-400 shrink-0" title="Anexar arquivo"><Plus className="w-4 h-4 text-[#383A40]" /></button>
@@ -485,11 +518,11 @@ export default function ChatArea(props: Props) {
                   if (e.key === "Enter" && !e.shiftKey) handleSend();
                 }} placeholder={`Conversar em #${currentChannel?.name}`} className="flex-1 bg-transparent outline-none placeholder:text-zinc-400 text-[15px] min-w-0" />
                 <div className="flex items-center gap-2 text-zinc-400 shrink-0">
-                  <Gift className="w-5 h-5 hidden sm:block" /><Sticker className="w-5 h-5 hidden sm:block" /><Smile className="w-5 h-5" />
+                  <button onClick={() => setComposerEmoji((v) => !v)} title="Emoji" className={composerEmoji ? "text-yellow-300" : "hover:text-yellow-300"}><Smile className="w-5 h-5" /></button>
                   <button onClick={handleSend} className="bg-accent hover:bg-accent-hover text-white p-1.5 rounded-full transition-colors"><Send className="w-4 h-4" /></button>
                 </div>
               </div>
-              <p className="text-xs text-zinc-400 mt-2 hidden md:block">Enter para enviar • Realtime ativo • Compartilhe a URL com seus amigos</p>
+              <p className="text-xs text-zinc-400 mt-2 hidden md:block">Enter para enviar • <span className="font-mono">/</span> para comandos • <span className="font-mono">**negrito**</span> <span className="font-mono">*itálico*</span> <span className="font-mono">||spoiler||</span> • Ctrl+K busca global</p>
             </div>
           )}
         </>

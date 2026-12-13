@@ -39,3 +39,13 @@ describe("useMessageEdit", () => {
     expect(result.current.editingId).toBeNull();
   });
 });
+
+describe("useMessageEdit EditBox", () => {
+  it("keeps a stable component identity across renders", () => {
+    const { result, rerender } = renderHook(() => useMessageEdit());
+    const first = result.current.EditBox;
+    act(() => result.current.startEdit("m1", "oi"));
+    rerender();
+    expect(result.current.EditBox).toBe(first);
+  });
+});

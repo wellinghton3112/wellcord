@@ -168,3 +168,12 @@ body {
   background-color: var(--accent) !important;
   color: white !important;
 }
+
+/* Destaque ao pular para uma mensagem (fixados, busca, favoritos) */
+@keyframes msgFlash {
+  0%, 30% { background-color: color-mix(in srgb, var(--accent) 25%, transparent); }
+  100% { background-color: transparent; }
+}
+.msg-flash {
+  animation: msgFlash 1.6s ease-out;
+}

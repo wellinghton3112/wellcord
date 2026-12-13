@@ -2,6 +2,7 @@
 import { useState } from "react";
 import type { Server } from "@/lib/chat-types";
 import { toast, confirmDialog } from "@/lib/ui";
+import { formatSlowMode } from "@/lib/slow-mode";
 
 // Ações de servidor/canal: modais, CRUD e upload de ícones.
 // Extraído de page.tsx sem mudança de comportamento.
@@ -21,6 +22,7 @@ export function useServerActions(
   const [newChannelIcon, setNewChannelIcon] = useState("💬");
   const [newChannelImage, setNewChannelImage] = useState<File | null>(null);
   const [newChannelPreview, setNewChannelPreview] = useState("");
+  const [newChannelSlowMode, setNewChannelSlowMode] = useState(0);
   const [creatingChannel, setCreatingChannel] = useState(false);
   const [newServerName, setNewServerName] = useState("");
   const [newServerIcon, setNewServerIcon] = useState("🏠");
@@ -132,6 +134,7 @@ export function useServerActions(
     setNewChannelIcon("💬");
     setNewChannelImage(null);
     setNewChannelPreview("");
+    setNewChannelSlowMode(0);
     setShowCreateChannelModal(true);
   };
 
@@ -153,13 +156,22 @@ export function useServerActions(
       type: newChannelType,
       icon: newChannelIcon,
       image_url,
+      // Só envia se usado: bancos sem a migration de slow mode continuam criando canais
+      ...(newChannelType === "text" && newChannelSlowMode > 0 ? { slow_mode_seconds: newChannelSlowMode } : {}),
     });
     setCreatingChannel(false);
     if (error) toast(error.message);
     else setShowCreateChannelModal(false);
   };
 
+  const setChannelSlowMode = async (channelId: string, seconds: number) => {
+    const { error } = await supabase.from("channels").update({ slow_mode_seconds: seconds }).eq("id", channelId);
+    if (error) toast("Erro ao alterar slow mode: " + error.message);
+    else toast(seconds > 0 ? `Slow mode: ${formatSlowMode(seconds)}` : "Slow mode desativado", "success");
+  };
+
   return {
+    newChannelSlowMode, setNewChannelSlowMode, setChannelSlowMode,
     newChannelName, setNewChannelName, newChannelType, setNewChannelType,
     newChannelIcon, setNewChannelIcon, newChannelImage, setNewChannelImage,
     newChannelPreview, setNewChannelPreview, creatingChannel,
