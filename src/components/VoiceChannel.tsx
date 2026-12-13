@@ -169,6 +169,13 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   useEffect(() => { trackPresenceRef.current = trackPresence; });
   useEffect(() => { if (joined) trackPresenceRef.current(); }, [screenShare.screenOn, cameraOn, joined]);
 
+  // "Falando..." mede o que os outros ouvem (depois do RNNoise). Medir o mic
+  // cru fazia o ruído de fundo acender o indicador o tempo todo.
+  const attachLocalAnalyser = () => {
+    const t = localStreamRef.current?.getAudioTracks()[0];
+    if (t) setupSpeakingAnalyser("local", new MediaStream([t]), audioContextRef, analysersRef);
+  };
+
   const maybeEndCall = (cid?: string | null) => {
     const target = cid || sessionChannelRef.current || channelId;
     supabase
@@ -311,8 +318,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       localStreamRef.current = stream;
       rawStreamRef.current = stream;
       if (stream) await initDenoise(stream);
-      // "Falando" pelo mic cru: continua funcionando ao ligar/desligar o RNNoise
-      if (rawStreamRef.current) setupSpeakingAnalyser("local", rawStreamRef.current, audioContextRef, analysersRef);
+      attachLocalAnalyser();
       if (channelRef.current) { try { supabase.removeChannel(channelRef.current); } catch {} channelRef.current = null; }
       const ch = supabase.channel(`voice:${channelId}`, { config: { presence: { key: myIdRef.current }, broadcast: { self: false } } });
       channelRef.current = ch;
@@ -525,7 +531,10 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     }
   };
 
-  const toggleDenoiseUI = () => toggleDenoiseHook(joined, setError);
+  const toggleDenoiseUI = async () => {
+    await toggleDenoiseHook(joined, setError);
+    attachLocalAnalyser(); // a trilha enviada mudou
+  };
 
   if (joined && sessionChannel && sessionChannel !== channelId) {
     return (
