@@ -1,9 +1,9 @@
 "use client";
 import { useRef, useState, useCallback } from "react";
 import { tuneVideoSender, videoBitrateFor, qualityDims, type ScreenQuality, type CodecMode } from "@/lib/video";
+import { markScreenTrack } from "@/lib/voice-tracks";
 
 type ScreenShareOptions = {
-  localStreamRef: React.MutableRefObject<MediaStream | null>;
   peersRef: React.MutableRefObject<Map<string, RTCPeerConnection>>;
   localVideoRef: React.MutableRefObject<HTMLVideoElement | null>;
   renegotiate: () => Promise<void>;
@@ -11,7 +11,7 @@ type ScreenShareOptions = {
 };
 
 export function useScreenShare(options: ScreenShareOptions) {
-  const { localStreamRef, peersRef, localVideoRef, renegotiate, setError } = options;
+  const { peersRef, localVideoRef, renegotiate, setError } = options;
 
   const [screenOn, setScreenOn] = useState(false);
   const [screenQuality, setScreenQuality] = useState<ScreenQuality>("auto");
@@ -22,6 +22,8 @@ export function useScreenShare(options: ScreenShareOptions) {
   const [screenSources, setScreenSources] = useState<{ id: string; name: string; screen: boolean; thumbnail: string | null }[] | null>(null);
   const pickedRef = useRef(false);
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
+  // Tela (vídeo + áudio do sistema) num stream próprio, separado do mic/câmera
+  const screenStreamRef = useRef<MediaStream | null>(null);
   const [sendStats, setSendStats] = useState("");
   const statsPrevRef = useRef<{ bytes: number; ts: number } | null>(null);
 
@@ -38,40 +40,42 @@ export function useScreenShare(options: ScreenShareOptions) {
   }, []);
 
   const stopScreen = useCallback(async () => {
-    const screenTrack = screenTrackRef.current;
-    if (screenTrack) {
-      screenTrack.stop();
-      try { localStreamRef.current?.removeTrack(screenTrack); } catch {}
+    const tracks = screenStreamRef.current?.getTracks() || [];
+    screenStreamRef.current = null;
+    screenTrackRef.current = null;
+    if (tracks.length) {
+      tracks.forEach((t) => { t.onended = null; t.stop(); });
       peersRef.current.forEach((pc) => {
-        pc.getSenders().filter((s) => s.track === screenTrack).forEach((s) => { try { pc.removeTrack(s); } catch {} });
+        pc.getSenders().filter((s) => s.track && tracks.includes(s.track)).forEach((s) => { try { pc.removeTrack(s); } catch {} });
       });
-      screenTrackRef.current = null;
     }
     setScreenOn(false);
     await renegotiate();
-  }, [localStreamRef, peersRef, renegotiate]);
+  }, [peersRef, renegotiate]);
 
-  const attachScreenTrack = useCallback(async (track: MediaStreamTrack, audioTrack: MediaStreamTrack | null, cameraOn: boolean) => {
+  const attachScreenTrack = useCallback(async (track: MediaStreamTrack, audioTrack: MediaStreamTrack | null) => {
     await applyScreenQuality(track, screenQualityRef.current);
-    if (!localStreamRef.current) localStreamRef.current = new MediaStream();
+    const stream = new MediaStream(audioTrack ? [track, audioTrack] : [track]);
+    markScreenTrack(track);
+    if (audioTrack) markScreenTrack(audioTrack);
+    screenStreamRef.current = stream;
     screenTrackRef.current = track;
-    localStreamRef.current.addTrack(track);
-    if (audioTrack) { try { localStreamRef.current.addTrack(audioTrack); } catch {} }
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = new MediaStream([track]);
       await localVideoRef.current.play().catch(() => {});
     }
     peersRef.current.forEach((pc) => {
-      pc.addTrack(track, localStreamRef.current!);
+      try { pc.addTrack(track, stream); } catch {}
+      if (audioTrack) { try { pc.addTrack(audioTrack, stream); } catch {} }
       tuneVideoSender(pc, track, { screen: true, maxBitrate: videoBitrateFor(screenQualityRef.current), codec: codecModeRef.current, fps: qualityDims(screenQualityRef.current)?.[2] }).catch(() => {});
     });
-    if (audioTrack) peersRef.current.forEach((pc) => { try { pc.addTrack(audioTrack, localStreamRef.current!); } catch {} });
-    track.onended = () => stopScreen();
+    // "Parar de compartilhar" do navegador encerra a trilha
+    track.onended = () => { if (screenTrackRef.current === track) stopScreen(); };
     setScreenOn(true);
     await renegotiate();
-  }, [localStreamRef, peersRef, localVideoRef, renegotiate, applyScreenQuality, stopScreen]);
+  }, [peersRef, localVideoRef, renegotiate, applyScreenQuality, stopScreen]);
 
-  const toggleScreen = useCallback(async (cameraOn: boolean) => {
+  const toggleScreen = useCallback(async () => {
     if (screenOn) {
       await stopScreen();
       return;
@@ -99,25 +103,25 @@ export function useScreenShare(options: ScreenShareOptions) {
       const stream: any = await (navigator.mediaDevices as any).getDisplayMedia({ video: videoReq, audio: true });
       const track = stream.getVideoTracks()[0];
       const audioTrack = stream.getAudioTracks()[0];
-      await attachScreenTrack(track, audioTrack || null, cameraOn);
+      await attachScreenTrack(track, audioTrack || null);
     } catch (e: any) {
       if (e.name !== "NotAllowedError") setError(e.message);
     }
   }, [screenOn, stopScreen, attachScreenTrack, setError]);
 
-  const pickAndShare = useCallback(async (sourceId: string, cameraOn: boolean) => {
+  const pickAndShare = useCallback(async (sourceId: string) => {
     setShowScreenPicker(false);
     try {
       await window.wellcord?.screens?.pick(sourceId);
     } catch {}
     pickedRef.current = true;
-    await toggleScreen(cameraOn);
+    await toggleScreen();
   }, [toggleScreen]);
 
   const changeScreenQuality = useCallback(async (q: ScreenQuality) => {
     setScreenQuality(q);
     screenQualityRef.current = q;
-    const track = localStreamRef.current?.getVideoTracks()[0];
+    const track = screenTrackRef.current;
     if (screenOn && track) {
       await applyScreenQuality(track, q);
       const bitrate = videoBitrateFor(q);
@@ -138,26 +142,24 @@ export function useScreenShare(options: ScreenShareOptions) {
         }
       }
     }
-  }, [screenOn, localStreamRef, peersRef, applyScreenQuality]);
+  }, [screenOn, peersRef, applyScreenQuality]);
 
   const changeCodecMode = useCallback(async (mode: CodecMode) => {
     setCodecMode(mode);
     codecModeRef.current = mode;
-    const track = localStreamRef.current?.getVideoTracks()[0];
+    const track = screenTrackRef.current;
     if (!screenOn || !track) return;
     for (const pc of peersRef.current.values()) {
       await tuneVideoSender(pc, track, { screen: true, maxBitrate: videoBitrateFor(screenQualityRef.current), codec: mode, fps: qualityDims(screenQualityRef.current)?.[2] }).catch(() => {});
     }
     await renegotiate();
     console.log(`[voz] codec tela: ${mode}`);
-  }, [screenOn, localStreamRef, peersRef, renegotiate]);
+  }, [screenOn, peersRef, renegotiate]);
 
   const cleanupScreen = useCallback(() => {
-    const screenTrack = screenTrackRef.current;
-    if (screenTrack) {
-      screenTrack.stop();
-      screenTrackRef.current = null;
-    }
+    screenStreamRef.current?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
+    screenStreamRef.current = null;
+    screenTrackRef.current = null;
     setScreenOn(false);
     setScreenQuality("auto");
     screenQualityRef.current = "auto";
@@ -176,6 +178,7 @@ export function useScreenShare(options: ScreenShareOptions) {
     setShowScreenPicker,
     screenSources,
     screenTrackRef,
+    screenStreamRef,
     sendStats,
     setSendStats,
     statsPrevRef,

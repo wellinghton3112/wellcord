@@ -48,7 +48,7 @@ export function preferCodecs(pc: RTCPeerConnection, track: MediaStreamTrack, wan
     if (ordered.length === 0) return false;
     const transceiver = pc
       .getTransceivers()
-      .find((t) => t.sender.track?.kind === track.kind && (t as any).currentDirection !== "stopped");
+      .find((t) => t.sender.track === track && (t as any).currentDirection !== "stopped");
     (transceiver as any)?.setCodecPreferences?.(ordered);
     return true;
   } catch {
@@ -74,7 +74,7 @@ export function preferHardwareH264(pc: RTCPeerConnection, track: MediaStreamTrac
     for (const c of codecs) if (!ordered.includes(c)) ordered.push(c);
     const transceiver = pc
       .getTransceivers()
-      .find((t) => t.sender.track?.kind === track.kind && (t as any).currentDirection !== "stopped");
+      .find((t) => t.sender.track === track && (t as any).currentDirection !== "stopped");
     (transceiver as any)?.setCodecPreferences?.(ordered);
     return true;
   } catch {
@@ -102,7 +102,7 @@ export async function tuneVideoSender(
   if (opts.codec === "smooth") preferHardwareH264(pc, track);
   else preferVP9(pc, track);
   try {
-    const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
+    const sender = pc.getSenders().find((s) => s.track === track);
     if (!sender) return;
     const params = sender.getParameters();
     if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
@@ -132,7 +132,7 @@ export async function getVideoStats(
   track: MediaStreamTrack
 ): Promise<{ fps: number; bytesSent: number; ts: number; width: number; height: number; limitation: string } | null> {
   try {
-    const sender = pc.getSenders().find((s) => s.track?.kind === track.kind);
+    const sender = pc.getSenders().find((s) => s.track === track);
     if (!sender) return null;
     const stats: any = await sender.getStats();
     let out: any = null;

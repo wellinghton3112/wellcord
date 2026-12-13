@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase";
 import Avatar from "@/components/Avatar";
+import { isFreshSession } from "@/lib/voice-tracks";
 
 type Props = { channelId: string };
 
@@ -13,8 +14,13 @@ export default function VoicePreview({ channelId }: Props) {
 
   useEffect(() => {
     const load = async () => {
-      const { data } = await supabase.from("voice_sessions").select("user_id, username, joined_at").eq("channel_id", channelId).order("joined_at", { ascending: true });
-      if (data) setPeers(data.map((r: any) => ({ id: r.user_id, username: r.username, joined_at: r.joined_at })));
+      const res = await supabase.from("voice_sessions").select("user_id, username, joined_at, last_seen").eq("channel_id", channelId).order("joined_at", { ascending: true });
+      // Banco sem last_seen (migração pendente): cai para a consulta antiga
+      const data: any[] | null = res.error
+        ? (await supabase.from("voice_sessions").select("user_id, username, joined_at").eq("channel_id", channelId).order("joined_at", { ascending: true })).data
+        : res.data;
+      // Esconde sessões abandonadas (sem batimento) até o banco limpar
+      if (data) setPeers(data.filter((r: any) => isFreshSession(r.last_seen)).map((r: any) => ({ id: r.user_id, username: r.username, joined_at: r.joined_at })));
       const { data: call } = await supabase.from("voice_calls").select("started_at").eq("channel_id", channelId).maybeSingle();
       setCallStart(call?.started_at || null);
     };
@@ -23,14 +29,18 @@ export default function VoicePreview({ channelId }: Props) {
     // pendente), só o canal da chamada falha — a lista de presentes segue viva.
     const chSessions = supabase
       .channel(`voice-sessions-${channelId}`)
-      .on("postgres_changes", { event: "*", schema: "public", table: "voice_sessions", filter: `channel_id=eq.${channelId}` }, () => load())
+      // UPDATE é só o batimento (last_seen): não precisa recarregar
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "voice_sessions", filter: `channel_id=eq.${channelId}` }, () => load())
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "voice_sessions", filter: `channel_id=eq.${channelId}` }, () => load())
       .subscribe();
     const chCall = supabase
       .channel(`voice-call-${channelId}`)
       .on("postgres_changes", { event: "*", schema: "public", table: "voice_calls", filter: `channel_id=eq.${channelId}` }, () => load())
       .subscribe();
-    return () => { supabase.removeChannel(chSessions); supabase.removeChannel(chCall); };
-  }, [channelId]);
+    // Reavalia quem está "vivo" de tempos em tempos
+    const iv = setInterval(load, 60_000);
+    return () => { clearInterval(iv); supabase.removeChannel(chSessions); supabase.removeChannel(chCall); };
+  }, [channelId, supabase]);
 
   // Timer da CHAMADA: início gravado quando o primeiro entrou; só zera quando
   // o último sai (a linha some). Fallback: mais antigo da lista (banco pré-migration).

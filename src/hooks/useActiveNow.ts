@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { isFreshSession } from "@/lib/voice-tracks";
 
 export type ActiveVoice = {
   serverId: string;
@@ -16,7 +17,11 @@ export function useActiveNow(supabase: any, user: any, friendIds: string[]) {
 
   const load = async () => {
     if (!user) { setActive([]); return; }
-    const { data: sessions } = await supabase.from("voice_sessions").select("channel_id, user_id, username");
+    const res = await supabase.from("voice_sessions").select("channel_id, user_id, username, last_seen");
+    const raw: any[] | null = res.error
+      ? (await supabase.from("voice_sessions").select("channel_id, user_id, username")).data
+      : res.data;
+    const sessions = (raw || []).filter((s: any) => isFreshSession(s.last_seen));
     if (!sessions || sessions.length === 0) { setActive([]); return; }
     const channelIds = [...new Set(sessions.map((s: any) => s.channel_id))];
     const { data: channels } = await supabase.from("channels").select("id, name, server_id").in("id", channelIds);
@@ -59,9 +64,17 @@ export function useActiveNow(supabase: any, user: any, friendIds: string[]) {
     if (!user) return;
     const ch = supabase
       .channel("active-now")
-      .on("postgres_changes", { event: "*", schema: "public", table: "voice_sessions" }, () => load())
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "voice_sessions" }, () => load())
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "voice_sessions" }, () => load())
       .subscribe();
-    return () => { supabase.removeChannel(ch); };
+    // Limpa sessões abandonadas (aba fechada à força) e reavalia a lista
+    const prune = () => {
+      supabase.rpc("voice_prune", { p_channel: null }).then(() => {}, () => {});
+      load();
+    };
+    prune();
+    const iv = setInterval(prune, 2 * 60 * 1000);
+    return () => { clearInterval(iv); supabase.removeChannel(ch); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, supabase]);
 
