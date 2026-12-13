@@ -43,6 +43,7 @@ type Props = {
   deleteChannel: (id: string, name: string) => void;
   setNewDMUsername: (v: string) => void;
   openEditServer: (s: Server) => void;
+  canManageChannels?: boolean;
   onOpenSettings: () => void;
 };
 
@@ -121,7 +122,9 @@ export default function ChannelSidebar(props: Props) {
   };
 
   // Dono do servidor (ou legado sem dono) pode gerenciar; demais só usam
-  const canManage = !currentServer?.owner_id || currentServer.owner_id === userId;
+  // Dono: tudo. Cargo com manage_channels: criar/excluir canais e webhooks.
+  const canManage = !!currentServer?.owner_id && currentServer.owner_id === userId;
+  const canChannels = canManage || !!props.canManageChannels;
 
   const channelRow = (ch: Channel, icon: React.ReactNode) => (
     <div key={ch.id} className={`group flex items-center gap-1 px-2 py-1 rounded mt-0.5 ${selectedChannel === ch.id ? "bg-surface-active text-foreground" : "text-zinc-400 hover:bg-surface-hover hover:text-foreground"}`}>
@@ -131,7 +134,7 @@ export default function ChannelSidebar(props: Props) {
       {(channelUnread?.[ch.id] || 0) > 0 && selectedChannel !== ch.id && (
         <span className="min-w-4 h-4 px-1 rounded-full bg-danger text-white text-[10px] font-bold flex items-center justify-center shrink-0">{channelUnread![ch.id] > 9 ? "9+" : channelUnread![ch.id]}</span>
       )}
-      {canManage && <button onClick={() => deleteChannel(ch.id, ch.name)} className="opacity-0 group-hover:opacity-100 p-1 hover:bg-surface rounded" title="Excluir canal"><X className="w-3 h-3 hover:text-red-400" /></button>}
+      {canChannels && <button onClick={() => deleteChannel(ch.id, ch.name)} className="opacity-0 group-hover:opacity-100 p-1 hover:bg-surface rounded" title="Excluir canal"><X className="w-3 h-3 hover:text-red-400" /></button>}
     </div>
   );
 
@@ -294,7 +297,7 @@ export default function ChannelSidebar(props: Props) {
                 <span className={`text-[10px] px-2 py-0.5 rounded-full ${connected ? "bg-success text-white" : "bg-zinc-600 text-zinc-300"}`}>{connected ? "● AO VIVO" : "offline"}</span>
                 {currentServer && <button onClick={() => useModalStore.getState().openModal("showMembersModal")} className="p-1 hover:bg-surface-active rounded" title="Membros e convites"><Users className="w-3.5 h-3.5 text-zinc-400 hover:text-foreground" /></button>}
                 {currentServer && canManage && <button onClick={() => useModalStore.getState().openModal("showRolesModal")} className="p-1 hover:bg-surface-active rounded" title="Cargos e permissões"><Shield className="w-3.5 h-3.5 text-zinc-400 hover:text-foreground" /></button>}
-                {currentServer && canManage && <button onClick={() => useModalStore.getState().openModal("showWebhooksModal")} className="p-1 hover:bg-surface-active rounded" title="Webhooks"><Webhook className="w-3.5 h-3.5 text-zinc-400 hover:text-foreground" /></button>}
+                {currentServer && canChannels && <button onClick={() => useModalStore.getState().openModal("showWebhooksModal")} className="p-1 hover:bg-surface-active rounded" title="Webhooks"><Webhook className="w-3.5 h-3.5 text-zinc-400 hover:text-foreground" /></button>}
                 {currentServer && canManage && <button onClick={() => openEditServer(currentServer)} className="p-1 hover:bg-surface-active rounded" title="Editar servidor"><Settings className="w-3.5 h-3.5 text-zinc-400 hover:text-foreground" /></button>}
                 {currentServer && canManage && <button onClick={deleteServer} className="p-1 hover:bg-surface-active rounded" title="Excluir servidor"><Trash2 className="w-3.5 h-3.5 text-zinc-400 hover:text-red-400" /></button>}
                 {currentServer && !canManage && <button onClick={onLeaveServer} className="p-1 hover:bg-surface-active rounded" title="Sair do servidor"><DoorOpen className="w-3.5 h-3.5 text-zinc-400 hover:text-red-400" /></button>}
@@ -304,7 +307,7 @@ export default function ChannelSidebar(props: Props) {
             <div>
                 <div className="flex items-center justify-between px-1 py-1 text-xs font-semibold text-zinc-400 tracking-wide">
                   <span>⌄ CANAIS DE TEXTO</span>
-                  {canManage && <Plus onClick={createChannel} className="w-3.5 h-3.5 cursor-pointer hover:text-foreground" />}
+                  {canChannels && <Plus onClick={createChannel} className="w-3.5 h-3.5 cursor-pointer hover:text-foreground" />}
                 </div>
               {currentServer?.channels.filter((c) => c.type === "text").map((ch) => channelRow(ch,
                 ch.image_url ? <img src={ch.image_url} alt="" className="w-4 h-4 rounded object-cover shrink-0" /> : ch.icon ? <span className="w-4 h-4 flex items-center justify-center text-sm shrink-0">{ch.icon}</span> : <Hash className="w-4 h-4 shrink-0 text-zinc-400" />

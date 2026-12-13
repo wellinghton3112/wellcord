@@ -347,20 +347,11 @@ export function useDMs(
     // verifica se já existe conversa (primeiro nas já carregadas, sem query)
     const loaded = dmConversations.find((c) => c.participants.length === 2 && c.participants.some((p) => p.id === otherId));
     if (loaded) { setSelectedDM(loaded.id); setViewMode("dm"); return; }
-    const { data: myConvs } = await supabase.from("dm_participants").select("conversation_id").eq("user_id", user.id);
-    let existing: string | null = null;
-    if (myConvs) {
-      for (const c of myConvs) {
-        const { data: parts } = await supabase.from("dm_participants").select("user_id").eq("conversation_id", c.conversation_id);
-        if (parts && parts.length === 2 && parts.some((p: any) => p.user_id === otherId)) { existing = c.conversation_id; break; }
-      }
-    }
-    if (existing) { setSelectedDM(existing); setViewMode("dm"); return; }
-    const convId = crypto.randomUUID();
-    const { error } = await supabase.from("dm_conversations").insert({ id: convId });
-    if (error) { toast(error?.message || "Erro"); return; }
-    await supabase.from("dm_participants").insert([{ conversation_id: convId, user_id: user.id }, { conversation_id: convId, user_id: otherId }]);
-    await loadDMs();
+    // Busca ou cria no servidor, de forma atômica (supabase-security-hardening.sql).
+    // Antes o cliente inseria os participantes direto, o que a RLS permitia a qualquer um.
+    const { data: convId, error } = await supabase.rpc("get_or_create_dm", { p_other: otherId });
+    if (error || !convId) { toast(error?.message || "Não foi possível abrir a DM"); return; }
+    if (!convIdsRef.current.has(convId)) await loadDMs();
     setSelectedDM(convId);
     setViewMode("dm");
   };
