@@ -2,6 +2,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { X, Plus, Trash2, Copy, Check, Webhook } from "lucide-react";
 import { createClient } from "@/lib/supabase";
+import { toast, confirmDialog } from "@/lib/ui";
 
 const supabase = createClient();
 
@@ -39,20 +40,21 @@ export default function WebhooksModal({ channelId, serverId, onClose }: { channe
       name: newName.trim(),
       created_by: user?.id,
     });
-    if (error) { alert(error.message); return; }
+    if (error) { toast(error.message); return; }
     setNewName("");
     load();
   };
 
   const remove = async (id: string) => {
-    if (!confirm("Excluir este webhook?")) return;
-    await supabase.from("channel_webhooks").delete().eq("id", id);
+    if (!(await confirmDialog("Excluir este webhook? Integrações que usam a URL vão parar de funcionar.", { confirmLabel: "Excluir" }))) return;
+    const { error } = await supabase.from("channel_webhooks").delete().eq("id", id);
+    if (error) toast(error.message);
     load();
   };
 
   const copyUrl = (token: string, id: string) => {
     const url = `${window.location.origin}/api/webhooks/${token}`;
-    navigator.clipboard.writeText(url);
+    navigator.clipboard.writeText(url).catch(() => toast("Não foi possível copiar"));
     setCopiedId(id);
     setTimeout(() => setCopiedId(null), 2000);
   };

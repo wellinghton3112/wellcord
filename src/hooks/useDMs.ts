@@ -4,11 +4,29 @@ import type { DMConversation, DMMessage, PendingFile, ReactionMap, ReplyTarget }
 import { extractMentions, sendNotify } from "@/lib/notify";
 import { groupReactions, MAX_FILE_MB } from "@/lib/chat-types";
 import { toast, confirmDialog } from "@/lib/ui";
-import { logger } from "@/lib/logger";
 import { useAppStore } from "@/stores/useAppStore";
 import { useModalStore } from "@/stores/useModalStore";
 
 const PAGE = 100;
+
+function toDMMessage(r: any, username: string): DMMessage {
+  return {
+    id: r.id,
+    conversation_id: r.conversation_id,
+    sender_id: r.sender_id,
+    username,
+    content: r.content,
+    created_at: r.created_at,
+    edited_at: r.edited_at || null,
+    reply_to: r.reply_to || null,
+    reply_user: r.reply_user || null,
+    reply_content: r.reply_content || null,
+    mentions: r.mentions || [],
+    file_url: r.file_url || null,
+    file_name: r.file_name || null,
+    file_type: r.file_type || null,
+  };
+}
 
 // DMs: conversas, mensagens com batch de profiles, envio e criação.
 // Usa useAppStore e useModalStore para compartilhar estado.
@@ -47,7 +65,11 @@ export function useDMs(
     if (!parts || parts.length === 0) { setDmConversations([]); return; }
     const ids = parts.map((p: any) => p.conversation_id);
     const { data: allParts } = await supabase.from("dm_participants").select("conversation_id, user_id").in("conversation_id", ids);
-    const { data: profiles } = await supabase.from("profiles").select("id, username, avatar");
+    // Só os perfis dos participantes (antes baixava a tabela profiles inteira)
+    const partIds = [...new Set((allParts || []).map((x: any) => x.user_id))];
+    const { data: profiles } = partIds.length > 0
+      ? await supabase.from("profiles").select("id, username, avatar").in("id", partIds)
+      : { data: [] };
     // Get latest message per conversation for sorting
     const { data: lastMsgs } = await supabase.from("dm_messages").select("conversation_id, created_at").in("conversation_id", ids).order("created_at", { ascending: false });
     const lastMsgMap = new Map<string, string>();
@@ -84,6 +106,14 @@ export function useDMs(
         if (!r?.conversation_id || r.sender_id === user.id) return;
         if (!convIdsRef.current.has(r.conversation_id)) {
           loadDMs(); // conversa nova vinda de outro: atualiza a lista
+        } else {
+          // Conversa existente sobe para o topo (ordem por atividade recente)
+          setDmConversations((prev) => {
+            const idx = prev.findIndex((c) => c.id === r.conversation_id);
+            if (idx < 0) return prev;
+            const conv = { ...prev[idx], lastMessage: { created_at: r.created_at } };
+            return [conv, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+          });
         }
         // Só pula se estou OLHANDO a conversa (modo dm + conversa atual)
         if (!(modeRef.current === "dm" && selectedDMRef.current === r.conversation_id)) {
@@ -114,21 +144,7 @@ export function useDMs(
     setPendingDmFile(null);
     setDmReplyTo(null);
     setDmHasMore(true);
-    const toMsg = (r: any, nameMap: Map<string, string>) => ({
-      id: r.id,
-      conversation_id: r.conversation_id,
-      sender_id: r.sender_id,
-      username: nameMap.get(r.sender_id) || r.sender_id.slice(0, 6),
-      content: r.content,
-      created_at: r.created_at,
-      reply_to: r.reply_to || null,
-      reply_user: r.reply_user || null,
-      reply_content: r.reply_content || null,
-      mentions: r.mentions || [],
-      file_url: r.file_url || null,
-      file_name: r.file_name || null,
-      file_type: r.file_type || null,
-    });
+    const toMsg = (r: any, nameMap: Map<string, string>) => toDMMessage(r, nameMap.get(r.sender_id) || r.sender_id.slice(0, 6));
     const load = async () => {
       // Últimas 100 (antes: as 100 mais antigas)
       const { data } = await supabase.from("dm_messages").select("*").eq("conversation_id", selectedDM).order("created_at", { ascending: false }).limit(PAGE);
@@ -160,16 +176,16 @@ export function useDMs(
         if (prev.some((m) => m.id === r.id)) return prev;
         // Reusa nome já conhecido; senão insere temporário e resolve async (1 query só quando necessário)
         const known = prev.find((m) => m.sender_id === r.sender_id)?.username;
-        if (known) return [...prev, { id: r.id, conversation_id: r.conversation_id, sender_id: r.sender_id, username: known, content: r.content, created_at: r.created_at, reply_to: r.reply_to || null, reply_user: r.reply_user || null, reply_content: r.reply_content || null, mentions: r.mentions || [], file_url: r.file_url || null, file_name: r.file_name || null, file_type: r.file_type || null }];
+        if (known) return [...prev, toDMMessage(r, known)];
         supabase.from("profiles").select("username").eq("id", r.sender_id).single().then(({ data: prof }: any) => {
           setDmMessages((cur) => cur.map((m) => (m.id === r.id ? { ...m, username: prof?.username || r.sender_id.slice(0, 6) } : m)));
         });
-        return [...prev, { id: r.id, conversation_id: r.conversation_id, sender_id: r.sender_id, username: r.sender_id.slice(0, 6), content: r.content, created_at: r.created_at, reply_to: r.reply_to || null, reply_user: r.reply_user || null, reply_content: r.reply_content || null, mentions: r.mentions || [], file_url: r.file_url || null, file_name: r.file_name || null, file_type: r.file_type || null }];
+        return [...prev, toDMMessage(r, r.sender_id.slice(0, 6))];
       });
     }).on("postgres_changes", { event: "UPDATE", schema: "public", table: "dm_messages" }, (payload: any) => {
       const r = payload.new;
       if (!r?.id || r.conversation_id !== selectedDM) return;
-      setDmMessages((prev) => prev.map((m) => (m.id === r.id ? { ...m, content: r.content } : m)));
+      setDmMessages((prev) => prev.map((m) => (m.id === r.id ? { ...m, content: r.content, edited_at: r.edited_at || m.edited_at || null } : m)));
     }).on("postgres_changes", { event: "DELETE", schema: "public", table: "dm_messages" }, (payload: any) => {
       const old = payload.old;
       if (!old?.id) return;
@@ -183,17 +199,22 @@ export function useDMs(
   // Reações da DM em canal separado (fault isolation se a migration estiver pendente)
   useEffect(() => {
     if (!selectedDM) return;
-    const refresh = async () => {
-      const { data } = await supabase.from("dm_messages").select("id").eq("conversation_id", selectedDM).limit(100);
-      const ids = (data || []).map((r: any) => r.id);
-      if (ids.length === 0) { setDmReactions({}); return; }
-      const { data: reacts } = await supabase.from("dm_reactions").select("message_id, user_id, emoji").in("message_id", ids);
-      setDmReactions(groupReactions((reacts || []) as any[], user?.id));
+    // Atualiza só a mensagem afetada (antes substituía tudo por 100 ids arbitrários)
+    const refresh = async (messageId?: string) => {
+      if (!messageId || !dmMessagesRef.current.some((m) => m.id === messageId)) return;
+      const { data: reacts } = await supabase.from("dm_reactions").select("message_id, user_id, emoji").eq("message_id", messageId);
+      const grouped = groupReactions((reacts || []) as any[], user?.id);
+      setDmReactions((prev) => {
+        const next = { ...prev };
+        if (grouped[messageId]) next[messageId] = grouped[messageId];
+        else delete next[messageId];
+        return next;
+      });
     };
     const rc = supabase
       .channel(`dm-reactions-${selectedDM}`)
-      .on("postgres_changes", { event: "INSERT", schema: "public", table: "dm_reactions" }, () => refresh())
-      .on("postgres_changes", { event: "DELETE", schema: "public", table: "dm_reactions" }, () => refresh())
+      .on("postgres_changes", { event: "INSERT", schema: "public", table: "dm_reactions" }, (p: any) => refresh(p.new?.message_id))
+      .on("postgres_changes", { event: "DELETE", schema: "public", table: "dm_reactions" }, (p: any) => refresh(p.old?.message_id))
       .subscribe();
     return () => { supabase.removeChannel(rc); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -242,21 +263,9 @@ export function useDMs(
         const { data: profs } = await supabase.from("profiles").select("id, username").in("id", senderIds);
         (profs || []).forEach((p: any) => nameMap.set(p.id, p.username));
       }
-      const asc = [...rows].reverse().map((r: any) => ({
-        id: r.id,
-        conversation_id: r.conversation_id,
-        sender_id: r.sender_id,
-        username: nameMap.get(r.sender_id) || cur.find((m) => m.sender_id === r.sender_id)?.username || r.sender_id.slice(0, 6),
-        content: r.content,
-        created_at: r.created_at,
-        reply_to: r.reply_to || null,
-        reply_user: r.reply_user || null,
-        reply_content: r.reply_content || null,
-        mentions: r.mentions || [],
-        file_url: r.file_url || null,
-        file_name: r.file_name || null,
-        file_type: r.file_type || null,
-      }));
+      const asc = [...rows].reverse().map((r: any) =>
+        toDMMessage(r, nameMap.get(r.sender_id) || cur.find((m) => m.sender_id === r.sender_id)?.username || r.sender_id.slice(0, 6))
+      );
       setDmMessages((prev) => {
         const known = new Set(prev.map((m) => m.id));
         return [...asc.filter((m) => !known.has(m.id)), ...prev];
@@ -298,6 +307,11 @@ export function useDMs(
       file_type: file?.type || null,
     });
     if (error) { toast(error.message); setDmInput(content); setDmReplyTo(reply); setPendingDmFile(file); return; }
+    setDmConversations((prev) => {
+      const idx = prev.findIndex((c) => c.id === selectedDM);
+      if (idx <= 0) return prev;
+      return [{ ...prev[idx], lastMessage: { created_at: new Date().toISOString() } }, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
+    });
     // DM sempre notifica o outro participante (fire-and-forget)
     const other = conv?.participants.find((p) => p.id !== user.id);
     if (other) {
@@ -311,7 +325,15 @@ export function useDMs(
   const createDM = async () => {
     if (!newDMUsername.trim() || !user) return;
     setCreatingDM(true);
-    const { data: prof } = await supabase.from("profiles").select("id, username").ilike("username", `%${newDMUsername.trim()}%`).limit(1).maybeSingle();
+    // Prioriza o nome EXATO (sem diferenciar maiúsculas); antes "ana" podia abrir DM com "mariana"
+    const term = newDMUsername.trim().replace(/^@/, "").replace(/[%_\\]/g, (c) => `\\${c}`);
+    const { data: exact } = await supabase.from("profiles").select("id, username").ilike("username", term).limit(1).maybeSingle();
+    let prof = exact;
+    if (!prof) {
+      const { data: partial } = await supabase.from("profiles").select("id, username").ilike("username", `%${term}%`).order("username").limit(2);
+      if (partial && partial.length > 1) { toast("Vários usuários encontrados — digite o nome completo"); setCreatingDM(false); return; }
+      prof = partial?.[0] || null;
+    }
     if (!prof) { toast("Usuário não encontrado"); setCreatingDM(false); return; }
     if (prof.id === user.id) { toast("Não pode criar DM consigo mesmo"); setCreatingDM(false); return; }
     await openWithId(prof.id);
@@ -322,7 +344,9 @@ export function useDMs(
   // Abre (ou cria) DM direto pelo id — usado pelo card de perfil
   const openWithId = async (otherId: string) => {
     if (!user || otherId === user.id) return;
-    // verifica se já existe conversa
+    // verifica se já existe conversa (primeiro nas já carregadas, sem query)
+    const loaded = dmConversations.find((c) => c.participants.length === 2 && c.participants.some((p) => p.id === otherId));
+    if (loaded) { setSelectedDM(loaded.id); setViewMode("dm"); return; }
     const { data: myConvs } = await supabase.from("dm_participants").select("conversation_id").eq("user_id", user.id);
     let existing: string | null = null;
     if (myConvs) {

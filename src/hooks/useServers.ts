@@ -1,7 +1,31 @@
 "use client";
 import { useEffect, useState } from "react";
-import type { Server } from "@/lib/chat-types";
+import type { Channel, Server } from "@/lib/chat-types";
 import { useAppStore } from "@/stores/useAppStore";
+
+function mapChannel(c: any): Channel {
+  return {
+    id: c.id,
+    server_id: c.server_id,
+    name: c.name,
+    type: c.type,
+    icon: c.icon,
+    image_url: c.image_url,
+    slow_mode_seconds: c.slow_mode_seconds || 0,
+  };
+}
+
+// Junta servidores + canais (antes duplicado 3x e sem slow_mode_seconds)
+function mapServers(srvData: any[], chData: any[] | null): Server[] {
+  return srvData.map((s: any) => ({
+    id: s.id,
+    name: s.name,
+    icon: s.icon,
+    image_url: s.image_url,
+    owner_id: s.owner_id ?? null,
+    channels: (chData || []).filter((c: any) => c.server_id === s.id).map(mapChannel),
+  }));
+}
 
 // Servidores + canais: carga inicial, seleção e realtime.
 // Usa useAppStore para compartilhar estado com outros componentes.
@@ -30,14 +54,7 @@ export function useServers(supabase: any, user: any) {
       }
       // buscar canais
       const { data: chData } = await supabase.from("channels").select("*").order("created_at");
-      const mapped: Server[] = srvData.map((s: any) => ({
-        id: s.id,
-        name: s.name,
-        icon: s.icon,
-        image_url: s.image_url,
-        owner_id: s.owner_id ?? null,
-        channels: (chData || []).filter((c: any) => c.server_id === s.id).map((c: any) => ({ id: c.id, server_id: c.server_id, name: c.name, type: c.type, icon: c.icon, image_url: c.image_url })),
-      }));
+      const mapped = mapServers(srvData, chData);
       setServers(mapped);
       if (!selectedServer && mapped.length > 0) {
         setSelectedServer(mapped[0].id);
@@ -52,29 +69,21 @@ export function useServers(supabase: any, user: any) {
 
   // Realtime para novos servidores/canais
   useEffect(() => {
-    const srvSub = supabase.channel("servers-realtime").on("postgres_changes", { event: "*", schema: "public", table: "servers" }, async () => {
-      const { data: srvData } = await supabase.from("servers").select("*").order("created_at");
-      const { data: chData } = await supabase.from("channels").select("*").order("created_at");
-      if (srvData) {
-        const mapped: Server[] = srvData.map((s: any) => ({
-          id: s.id, name: s.name, icon: s.icon, image_url: (s as any).image_url, owner_id: (s as any).owner_id ?? null,
-          channels: (chData || []).filter((c: any) => c.server_id === s.id).map((c: any) => ({ id: c.id, server_id: c.server_id, name: c.name, type: c.type, icon: c.icon, image_url: c.image_url })),
-        }));
-        setServers(mapped);
-      }
-    }).subscribe();
-    const chSub = supabase.channel("channels-realtime").on("postgres_changes", { event: "*", schema: "public", table: "channels" }, async () => {
-      const { data: chData } = await supabase.from("channels").select("*").order("created_at");
-      const { data: srvData } = await supabase.from("servers").select("*").order("created_at");
-      if (srvData && chData) {
-        const mapped: Server[] = srvData.map((s: any) => ({
-          id: s.id, name: s.name, icon: s.icon, image_url: (s as any).image_url, owner_id: (s as any).owner_id ?? null,
-          channels: chData.filter((c: any) => c.server_id === s.id).map((c: any) => ({ id: c.id, server_id: c.server_id, name: c.name, type: c.type, icon: c.icon, image_url: c.image_url })),
-        }));
-        setServers(mapped);
-      }
-    }).subscribe();
-    return () => { supabase.removeChannel(srvSub); supabase.removeChannel(chSub); };
+    // Rajadas de eventos (ex.: excluir servidor apaga N canais) viram 1 recarga só
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const refresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(async () => {
+        const [{ data: srvData }, { data: chData }] = await Promise.all([
+          supabase.from("servers").select("*").order("created_at"),
+          supabase.from("channels").select("*").order("created_at"),
+        ]);
+        if (srvData) setServers(mapServers(srvData, chData));
+      }, 150);
+    };
+    const srvSub = supabase.channel("servers-realtime").on("postgres_changes", { event: "*", schema: "public", table: "servers" }, refresh).subscribe();
+    const chSub = supabase.channel("channels-realtime").on("postgres_changes", { event: "*", schema: "public", table: "channels" }, refresh).subscribe();
+    return () => { if (timer) clearTimeout(timer); supabase.removeChannel(srvSub); supabase.removeChannel(chSub); };
   }, [supabase]);
 
   const currentServer = servers.find((s) => s.id === selectedServer);

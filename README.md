@@ -18,7 +18,11 @@ Clone do Discord construído com **Next.js 16 + React 19 + Supabase + WebRTC**. 
 - **Fixados** — Pin/unpin de mensagens
 - **Enquetes** — Votação com múltiplas opções
 - **Anexos** — Upload de arquivos (imagens/vídeos, 10MB max)
-- **Busca** — Full-text search em mensagens
+- **Busca** — Busca no canal/DM e busca global (Ctrl+K) com salto até a mensagem
+- **Favoritos** — Salve mensagens e volte a elas depois
+- **Slow mode** — Intervalo mínimo entre mensagens por canal (dono/moderadores isentos)
+- **Webhooks** — Integrações externas postam mensagens e embeds em canais
+- **Markdown** — Negrito, itálico, código, `||spoiler||` e links clicáveis
 - **Menções** — @username com notificações
 - **Typing indicator** — Indicador de "digitando..."
 - **Notificações** — Toast e confirmação nativos
@@ -41,6 +45,12 @@ Preencha:
 ```env
 NEXT_PUBLIC_SUPABASE_URL=https://seu-projeto.supabase.co
 NEXT_PUBLIC_SUPABASE_ANON_KEY=sb_publishable_sua_chave
+
+# Somente no servidor (NUNCA com prefixo NEXT_PUBLIC_) — necessário para webhooks
+SUPABASE_SERVICE_ROLE_KEY=sua_service_role_key
+
+# Opcional — habilita GET /api/log (sem isso a leitura de logs fica desligada)
+LOG_VIEWER_TOKEN=um_token_longo_e_aleatorio
 
 # Opcional — para voz por trás de NAT/firewall
 NEXT_PUBLIC_TURN_URLS=turn:standard.relay.metered.ca:80
@@ -77,6 +87,9 @@ No painel do Supabase → SQL Editor, execute os arquivos `.sql` **nesta ordem**
 23. `supabase-bans.sql` — Sistema de banimento
 24. `supabase-message-policies.sql` — Políticas de edição/exclusão de mensagens
 25. `supabase-roles.sql` — Sistema de cargos e permissões
+26. `supabase-webhooks.sql` — Webhooks de canal
+27. `supabase-webhooks-fix.sql` — Permite mensagens de bot (sem usuário) e restringe quem vê o token
+28. `supabase-slow-mode.sql` — Slow mode por canal (coluna + trigger que impõe o intervalo)
 
 > ⚠️ **NÃO** execute `supabase-fix.sql` — está obsoleto.
 
@@ -86,6 +99,14 @@ No painel do Supabase → SQL Editor, execute os arquivos `.sql` **nesta ordem**
 npm install
 npm run dev
 # Acesse http://localhost:3000
+```
+
+Verificações:
+
+```bash
+npm test            # testes (Vitest)
+npm run typecheck   # gera tipos de rotas do Next e roda o tsc
+npm run lint
 ```
 
 ### 4. Desenvolvimento desktop (Electron)

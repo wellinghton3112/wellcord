@@ -1,5 +1,5 @@
 "use client";
-import { LogIn, LogOut, Pin, Hash, Shield, UserPlus, UserX, Settings } from "lucide-react";
+import { LogIn, LogOut, Pin, Hash, Shield, UserX, Settings } from "lucide-react";
 
 export type SystemMessageData = {
   id: string;
@@ -7,6 +7,8 @@ export type SystemMessageData = {
   username: string;
   target?: string;
   timestamp: string;
+  /** ISO 8601 — usado para ordenar no feed junto com as mensagens */
+  at?: string;
 };
 
 const ICONS: Record<string, any> = {

@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { NotifyPayload } from "@/lib/notify";
 import { playPop, unlockAudio } from "@/lib/sound";
 
@@ -37,8 +37,7 @@ function fireBrowserNotification(opts: { title: string; body: string; onClick?: 
   try {
     const n = new Notification(opts.title, {
       body: opts.body,
-      icon: "/icon-192.png",
-      badge: "/icon-192.png",
+      icon: "/favicon.ico",
       tag: "wellcord-notif",
     });
     if (opts.onClick) {
@@ -51,7 +50,9 @@ function fireBrowserNotification(opts: { title: string; body: string; onClick?: 
   } catch {}
 }
 
-function fireNative(t: { kind: string; from: string; snippet: string; serverId?: string; channelId?: string; conversationId?: string }) {
+export type NotifyRef = { kind: string; serverId?: string; channelId?: string; conversationId?: string };
+
+function fireNative(t: { kind: string; from: string; snippet: string; serverId?: string; channelId?: string; conversationId?: string }, onOpen?: (ref: NotifyRef) => void) {
   // Electron native notification
   try {
     window.wellcord?.notify.show({
@@ -68,22 +69,19 @@ function fireNative(t: { kind: string; from: string; snippet: string; serverId?:
     fireBrowserNotification({
       title,
       body,
-      onClick: () => {
-        // Navega pro canal/DM ao clicar
-        if (t.kind === "dm" && t.conversationId) {
-          window.location.hash = `#dm-${t.conversationId}`;
-        } else if (t.channelId) {
-          window.location.hash = `#channel-${t.channelId}`;
-        }
-      },
+      // Navega pro canal/DM ao clicar (antes só mudava o #hash, que ninguém escutava)
+      onClick: () => onOpen?.({ kind: t.kind, serverId: t.serverId, channelId: t.channelId, conversationId: t.conversationId }),
     });
   }
 }
 
 // Escuta minhas notificações (tabela + realtime) e toca som.
 // Dispensar apaga a linha (não volta no próximo login).
-export function useNotify(supabase: any, user: any) {
+export function useNotify(supabase: any, user: any, onOpen?: (ref: NotifyRef) => void) {
   const [toast, setToast] = useState<Toast | null>(null);
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
+  const open = (ref: NotifyRef) => onOpenRef.current?.(ref);
 
   useEffect(() => {
     unlockAudio();
@@ -115,7 +113,7 @@ export function useNotify(supabase: any, user: any) {
             serverId: data.server_id || undefined,
             channelId: data.channel_id || undefined,
             conversationId: data.conversation_id || undefined,
-          });
+          }, open);
         }
         if (st.notifications) {
           setToast({
@@ -148,7 +146,7 @@ export function useNotify(supabase: any, user: any) {
               serverId: r.server_id || undefined,
               channelId: r.channel_id || undefined,
               conversationId: r.conversation_id || undefined,
-            });
+            }, open);
           }
           if (st.notifications) {
             setToast({

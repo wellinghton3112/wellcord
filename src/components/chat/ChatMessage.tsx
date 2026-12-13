@@ -243,6 +243,19 @@ export function MentionBox({ value, candidates, apply, focusRef, userId }: {
   );
 }
 
+export function EditedTag({ at }: { at?: string | null }) {
+  if (!at) return null;
+  const when = new Date(at);
+  const title = Number.isNaN(when.getTime()) ? "Editada" : `Editada em ${when.toLocaleString("pt-BR")}`;
+  return <span className="text-[10px] text-zinc-400 ml-1 select-none" title={title}>(editado)</span>;
+}
+
+function shortTime(iso?: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+}
+
 export function mentionize(text: string) {
   const parts = text.split(/(@[A-Za-z0-9_.-]+)/g);
   if (parts.length === 1) return text;
@@ -254,21 +267,22 @@ export function mentionize(text: string) {
 }
 
 export const ChatMessage = React.memo(function ChatMessage({ msg, userId, isOwner, canModerateMessages, pinnedIds, reactions, editingId, pickFor, searchQuery, highlight, mentionize: mentionizeFn, canPinMsg, onEdit, onDelete, onReply, onToggleReaction, onTogglePin, onBookmark, isBookmarked, onViewProfile, scrollToMsg, EditBox, setPickFor, grouped }: ChatMessageProps) {
-  const isWebhook = !!(msg as any).metadata?.webhook_id;
-  const webhookName = (msg as any).metadata?.webhook_name;
+  const isWebhook = !!msg.metadata?.webhook_id;
+  const webhookName = msg.metadata?.webhook_name;
   const displayName = isWebhook ? webhookName || msg.user : msg.user;
-  const displayAvatar = (msg as any).metadata?.webhook_avatar || msg.avatar;
+  const displayAvatar = msg.metadata?.webhook_avatar || msg.avatar;
+  const openProfile = () => { if (msg.user_id && !isWebhook) onViewProfile(msg.user_id); };
   const displayColor = isWebhook ? "var(--accent)" : msg.color;
 
   if (grouped) {
     return (
       <div key={msg.id} id={`msg-${msg.id}`} className={`group flex gap-3 px-2 py-0.5 hover:bg-surface-hover rounded scroll-mt-20 ${msg.mentions?.includes(userId || "") ? "bg-accent/10 border-l-2 border-accent" : ""}`}>
         <div className="w-10 shrink-0 flex items-center justify-center">
-          <span className="text-[10px] text-zinc-600 opacity-0 group-hover:opacity-100 transition-opacity">{msg.timestamp?.slice(0, 5)}</span>
+          <span className="text-[10px] text-zinc-600 opacity-0 group-hover:opacity-100 transition-opacity" title={msg.timestamp}>{shortTime(msg.created_at)}</span>
         </div>
         <div className="flex-1 min-w-0">
           <QuoteBlock user={msg.reply_user} content={msg.reply_content} targetId={msg.reply_to} scrollToMsg={scrollToMsg} />
-          {editingId === msg.id ? <EditBox save={onEdit} /> : <p className="text-[15px] leading-5 text-foreground break-words whitespace-pre-wrap">{searchQuery ? highlight(msg.content) : <MarkdownText text={msg.content} mentionize={mentionizeFn} />}</p>}
+          {editingId === msg.id ? <EditBox save={onEdit} /> : <p className="text-[15px] leading-5 text-foreground break-words whitespace-pre-wrap">{searchQuery ? highlight(msg.content) : <MarkdownText text={msg.content} mentionize={mentionizeFn} />}<EditedTag at={msg.edited_at} /></p>}
           {editingId !== msg.id && !msg.file_url && extractUrls(msg.content).slice(0, 3).map((url) => <LinkEmbed key={url} url={url} />)}
           {editingId !== msg.id && <AttachmentBlock url={msg.file_url} name={msg.file_name} type={msg.file_type} />}
           {editingId !== msg.id && <EmbedList embeds={msg.embeds} />}
@@ -302,19 +316,18 @@ export const ChatMessage = React.memo(function ChatMessage({ msg, userId, isOwne
 
   return (
     <div key={msg.id} id={`msg-${msg.id}`} className={`group flex gap-3 px-2 py-1 hover:bg-surface-hover rounded scroll-mt-20 ${msg.mentions?.includes(userId || "") ? "bg-accent/10 border-l-2 border-accent" : ""}`}>
-      <button onClick={() => msg.user_id && onViewProfile(msg.user_id)} className="shrink-0 mt-1 rounded-full" title="Ver perfil">
+      <button onClick={openProfile} className="shrink-0 mt-1 rounded-full" title={isWebhook ? displayName : "Ver perfil"}>
         <span className="w-10 h-10 rounded-full flex items-center justify-center text-lg" style={{ background: `${displayColor}33` }}><Avatar src={displayAvatar} name={displayName} className="w-10 h-10 rounded-full text-lg" /></span>
       </button>
       <div className="flex-1 min-w-0">
         <div className="flex items-baseline gap-2 flex-wrap">
-          <button onClick={() => msg.user_id && onViewProfile(msg.user_id)} className="font-medium hover:underline" style={{ color: displayColor }}>{displayName}</button>
+          <button onClick={openProfile} className={`font-medium ${isWebhook ? "cursor-default" : "hover:underline"}`} style={{ color: displayColor }}>{displayName}</button>
           {isWebhook && <span className="text-[10px] px-1 py-0.5 rounded bg-accent text-white font-medium leading-none">BOT</span>}
           <span className="text-xs text-zinc-400">{msg.timestamp}</span>
-          {(msg as any).edited_at && <span className="text-[10px] text-zinc-400">(editado)</span>}
           {pinnedIds.has(msg.id) && <span title="Mensagem fixada"><Pin className="w-3 h-3 text-[#F0B132]" /></span>}
         </div>
         <QuoteBlock user={msg.reply_user} content={msg.reply_content} targetId={msg.reply_to} scrollToMsg={scrollToMsg} />
-        {editingId === msg.id ? <EditBox save={onEdit} /> : <p className="text-[15px] leading-5 text-foreground break-words whitespace-pre-wrap">{searchQuery ? highlight(msg.content) : <MarkdownText text={msg.content} mentionize={mentionizeFn} />}</p>}
+        {editingId === msg.id ? <EditBox save={onEdit} /> : <p className="text-[15px] leading-5 text-foreground break-words whitespace-pre-wrap">{searchQuery ? highlight(msg.content) : <MarkdownText text={msg.content} mentionize={mentionizeFn} />}<EditedTag at={msg.edited_at} /></p>}
         {editingId !== msg.id && !msg.file_url && extractUrls(msg.content).slice(0, 3).map((url) => <LinkEmbed key={url} url={url} />)}
         {editingId !== msg.id && <AttachmentBlock url={msg.file_url} name={msg.file_name} type={msg.file_type} />}
         {editingId !== msg.id && <EmbedList embeds={msg.embeds} />}
