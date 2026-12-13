@@ -183,6 +183,12 @@ export default function SettingsModal({ settings, onChange, onClose }: Props) {
           </div>
         </section>
 
+        {/* Conta */}
+        <section>
+          <h3 className="text-sm font-bold text-zinc-300 uppercase tracking-wide mb-3">Conta</h3>
+          <a href="/reset-password" className="inline-block bg-surface hover:bg-surface-hover border border-border text-sm px-4 py-2 rounded">Alterar senha</a>
+        </section>
+
         {/* Info */}
         <section className="text-center text-xs text-zinc-600 pt-2 border-t border-border">
           WellCORD • {APP_VERSION} • Feito com Next.js + Supabase
