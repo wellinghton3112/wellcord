@@ -92,6 +92,7 @@ No painel do Supabase → SQL Editor, execute os arquivos `.sql` **nesta ordem**
 28. `supabase-slow-mode.sql` — Slow mode por canal (coluna + trigger que impõe o intervalo)
 29. `supabase-security-hardening.sql` — Fecha brechas de RLS (mensagens em nome de outros, entrar sem convite, DMs alheias), faz cargos valerem no banco e torna nomes de usuário únicos
 30. `supabase-voice-hardening.sql` — Limpa sessões de voz abandonadas (batimento `last_seen` + `voice_prune`) e restringe `voice_calls` a quem vê o canal
+31. `supabase-dm-friends-polls-hardening.sql` — DMs (só o autor edita/apaga, ninguém envia em nome de outro, conversa não pode ser apagada), amizade não pode ser criada já aceita, votos de enquete só por quem vê o canal
 
 > ⚠️ **NÃO** execute `supabase-fix.sql` — está obsoleto.
 
