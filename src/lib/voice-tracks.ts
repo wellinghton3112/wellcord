@@ -54,3 +54,18 @@ export function pickPeerVideos<S extends StreamLike>(
   if (screen) return { main: screen, pip: cam };
   return { main: cam, pip: null as S | null };
 }
+
+// Tela vinda do servidor de mídia (LiveKit) tem prioridade; a câmera do P2P
+// vira o quadrinho no canto.
+export function pickPeerVideosWithSfu<S extends StreamLike>(
+  streams: Record<string, S> | undefined,
+  screenId: string | null | undefined,
+  cameraId: string | null | undefined,
+  sfuScreen: S | null | undefined,
+) {
+  if (sfuScreen && hasLiveVideo(sfuScreen)) {
+    const cam = cameraId && streams && hasLiveVideo(streams[cameraId]) ? streams[cameraId] : null;
+    return { main: sfuScreen as S | null, pip: cam as S | null };
+  }
+  return pickPeerVideos(streams, screenId, cameraId);
+}

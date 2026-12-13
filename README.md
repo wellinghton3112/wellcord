@@ -56,7 +56,18 @@ LOG_VIEWER_TOKEN=um_token_longo_e_aleatorio
 NEXT_PUBLIC_TURN_URLS=turn:standard.relay.metered.ca:80
 NEXT_PUBLIC_TURN_USERNAME=seu_usuario
 NEXT_PUBLIC_TURN_CREDENTIAL=sua_senha
+
+# Opcional — transmissão de tela via LiveKit (recomendado com 3+ espectadores)
+NEXT_PUBLIC_LIVEKIT_URL=wss://seu-projeto.livekit.cloud
+LIVEKIT_API_KEY=sua_api_key
+LIVEKIT_API_SECRET=seu_api_secret   # somente servidor
 ```
+
+**Transmissão de tela com LiveKit:** com as três variáveis acima, a tela sai
+uma vez só para o servidor de mídia (H264 por hardware no modo "Fluido",
+padrão) e o servidor repassa para todos os espectadores. Voz e câmera
+continuam por P2P. Se o servidor não responder, o app volta sozinho para P2P.
+O token é emitido por `POST /api/livekit/token` só para quem pode usar o canal.
 
 ### 2. Banco de dados (Supabase)
 

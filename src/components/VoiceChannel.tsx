@@ -5,7 +5,8 @@ import { Mic, MicOff, PhoneOff, Headphones, HeadphoneOff, Volume2, Video, VideoO
 import { useVoice } from "@/context/VoiceContext";
 import { hasTurnConfigured } from "@/lib/ice";
 import { SCREEN_QUALITIES, qualityLabel, VIDEO_BITRATE, tuneVideoSender } from "@/lib/video";
-import { pickPeerVideos, VOICE_HEARTBEAT_MS } from "@/lib/voice-tracks";
+import { pickPeerVideosWithSfu, VOICE_HEARTBEAT_MS } from "@/lib/voice-tracks";
+import { useSfuScreen } from "@/hooks/voice/useSfuScreen";
 import Avatar from "@/components/Avatar";
 import ScreenPickerModal from "@/components/modals/ScreenPickerModal";
 import { useWebRTC, type RemoteVideos } from "@/hooks/voice/useWebRTC";
@@ -31,6 +32,7 @@ type Peer = {
   deafened?: boolean;
   screenId?: string | null;
   cameraId?: string | null;
+  screenSfu?: string | null; // identidade no servidor de mídia quando a tela sai por lá
 };
 
 // Um <video> por trilha: se a câmera do outro foi desligada e religada, o
@@ -88,12 +90,23 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const renegotiateRef = useRef<() => Promise<void>>(async () => {});
 
+  const sfu = useSfuScreen({
+    channelId,
+    myIdRef,
+    deafenedRef,
+    watching: peers.map((p) => p.screenSfu).filter((x): x is string => !!x),
+  });
+
   const screenShare = useScreenShare({
     peersRef,
     localVideoRef,
     renegotiate: useCallback(async () => renegotiateRef.current(), []),
     setError,
+    sfu,
   });
+
+  const peerVideos = (p: Peer | null | undefined) =>
+    p ? pickPeerVideosWithSfu(remoteVideos[p.id], p.screenId, p.cameraId, p.screenSfu ? sfu.streams[p.screenSfu] : null) : { main: null, pip: null };
 
   const webrtc = useWebRTC({
     myIdRef,
@@ -101,6 +114,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     screenStreamRef: screenShare.screenStreamRef,
     screenQualityRef: screenShare.screenQualityRef,
     codecModeRef: screenShare.codecModeRef,
+    screenViaSfuRef: screenShare.sfuIdRef,
     mutedRef,
     deafenedRef,
     channelRef,
@@ -146,12 +160,12 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     if (!v) return;
     const src = expanded === "local"
       ? localVideoRef.current?.srcObject as MediaStream | null
-      : (() => { const pr = peers.find((p) => p.id === expanded); return playable(pickPeerVideos(remoteVideos[expanded], pr?.screenId, pr?.cameraId).main); })();
+      : (() => { const pr = peers.find((p) => p.id === expanded); return playable(peerVideos(pr).main); })();
     if (src && v.srcObject !== src) {
       v.srcObject = src;
       v.play().catch(() => {});
     }
-  }, [expanded, remoteVideos, peers, cameraOn, screenShare.screenOn]);
+  }, [expanded, remoteVideos, peers, cameraOn, screenShare.screenOn, sfu.streams]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Estado visível para os outros (mutado, surdo, qual stream é a tela)
   const trackPresence = () => {
@@ -161,7 +175,8 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       avatar: avatar || "😎",
       muted: mutedRef.current,
       deafened: deafenedRef.current,
-      screenId: screenShare.screenStreamRef.current?.id || null,
+      screenId: screenShare.sfuIdRef.current ? null : screenShare.screenStreamRef.current?.id || null,
+      screenSfu: screenShare.sfuIdRef.current,
       cameraId: cameraTrackRef.current ? localStreamRef.current?.id || null : null,
     });
   };
@@ -201,6 +216,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       channelRef.current = null;
     }
     cleanupPeers();
+    sfu.disconnect();
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
@@ -350,6 +366,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
             deafened: !!p.deafened,
             screenId: p.screenId === undefined ? undefined : p.screenId || null,
             cameraId: p.cameraId === undefined ? undefined : p.cameraId || null,
+            screenSfu: typeof p.screenSfu === "string" ? p.screenSfu : null,
           });
         });
         syncPeers([...seen.keys()]);
@@ -453,6 +470,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       deafenedRef.current = false;
       setDeafened(false);
       setRemoteAudioMuted(false);
+      sfu.setAudioMuted(false);
       mutedRef.current = false;
     } else {
       mutedRef.current = !mutedRef.current;
@@ -467,6 +485,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     deafenedRef.current = next;
     setDeafened(next);
     setRemoteAudioMuted(next);
+    sfu.setAudioMuted(next);
     if (next) {
       mutedBeforeDeafenRef.current = mutedRef.current;
       mutedRef.current = true;
@@ -605,7 +624,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       {expanded && (() => {
         const isLocal = expanded === "local";
         const peer = !isLocal ? peers.find((p) => p.id === expanded) : null;
-        const remote = !isLocal ? pickPeerVideos(remoteVideos[expanded], peer?.screenId, peer?.cameraId).main : null;
+        const remote = !isLocal ? peerVideos(peer).main : null;
         const hasRemoteVideo = !!remote && !hiddenVideo[expanded];
         const showVideo = isLocal ? (cameraOn || screenShare.screenOn) : hasRemoteVideo;
         return (
@@ -672,7 +691,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         {peers.map((p) => {
           // Áudio toca pelo <audio> escondido: os <video> ficam sempre mudos
           // (antes o som saía dobrado e continuava mesmo com "surdo").
-          const picked = hiddenVideo[p.id] ? { main: null, pip: null } : pickPeerVideos(remoteVideos[p.id], p.screenId, p.cameraId);
+          const picked = hiddenVideo[p.id] ? { main: null, pip: null } : peerVideos(p);
           const vids = { main: playable(picked.main), pip: playable(picked.pip) };
           const attach = (stream: MediaStream | null) => (el: HTMLVideoElement | null) => {
             if (el && stream && el.srcObject !== stream) {

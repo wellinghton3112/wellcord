@@ -14,6 +14,8 @@ type WebRTCOptions = {
   screenStreamRef: React.MutableRefObject<MediaStream | null>;
   screenQualityRef: React.MutableRefObject<ScreenQuality>;
   codecModeRef: React.MutableRefObject<CodecMode>;
+  // Tela publicada no servidor de mídia: não vai pelo P2P
+  screenViaSfuRef?: React.MutableRefObject<string | null>;
   mutedRef: React.MutableRefObject<boolean>;
   deafenedRef: React.MutableRefObject<boolean>;
   channelRef: React.MutableRefObject<any>;
@@ -114,7 +116,7 @@ export function useWebRTC(options: WebRTCOptions) {
       if (track.kind === "audio") hasAudio = true;
       if (track.kind === "video") tuneVideoSender(pc, track, { screen: false, maxBitrate: VIDEO_BITRATE.camera }).catch(() => {});
     });
-    const screen = o.screenStreamRef.current;
+    const screen = o.screenViaSfuRef?.current ? null : o.screenStreamRef.current;
     screen?.getTracks().forEach((track) => {
       try { pc.addTrack(track, screen); } catch {}
       if (track.kind === "video") {
