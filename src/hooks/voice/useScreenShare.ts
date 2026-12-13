@@ -1,6 +1,6 @@
 "use client";
 import { useRef, useState, useCallback, useEffect } from "react";
-import { tuneVideoSender, videoBitrateFor, qualityDims, type ScreenQuality, type CodecMode } from "@/lib/video";
+import { tuneVideoSender, videoBitrateFor, qualityDims, captureConstraints, targetFps, type ScreenQuality, type CodecMode, type SendStats } from "@/lib/video";
 import { markScreenTrack } from "@/lib/voice-tracks";
 import type { SfuPublishOpts } from "@/hooks/voice/useSfuScreen";
 
@@ -8,6 +8,7 @@ type SfuApi = {
   available: boolean;
   publish: (video: MediaStreamTrack, audio: MediaStreamTrack | null, o: SfuPublishOpts) => Promise<string | null>;
   unpublish: () => Promise<void>;
+  videoSender: () => RTCRtpSender | null;
 };
 
 type ScreenShareOptions = {
@@ -38,16 +39,13 @@ export function useScreenShare(options: ScreenShareOptions) {
   const screenTrackRef = useRef<MediaStreamTrack | null>(null);
   // Tela (vídeo + áudio do sistema) num stream próprio, separado do mic/câmera
   const screenStreamRef = useRef<MediaStream | null>(null);
-  const [sendStats, setSendStats] = useState("");
-  const statsPrevRef = useRef<{ bytes: number; ts: number } | null>(null);
+  const [sendStats, setSendStats] = useState<SendStats | null>(null);
+  const statsPrevRef = useRef<{ bytes: number; ts: number; frames: number | null } | null>(null);
 
   const applyScreenQuality = useCallback(async (track: MediaStreamTrack, q: ScreenQuality) => {
-    const dims = qualityDims(q);
-    if (!dims) return;
-    const [w, h, fps] = dims;
     try {
-      await track.applyConstraints({ width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: fps } });
-      console.log(`[voz] tela em ~${q}`);
+      await track.applyConstraints(captureConstraints(q, codecModeRef.current));
+      console.log(`[voz] tela em ~${q} (${targetFps(q, codecModeRef.current)} fps)`);
     } catch (e) {
       console.warn("[voz] navegador recusou a qualidade pedida, mantendo original", e);
     }
@@ -56,7 +54,7 @@ export function useScreenShare(options: ScreenShareOptions) {
   const sfuOpts = useCallback((): SfuPublishOpts => ({
     codec: codecModeRef.current,
     maxBitrate: videoBitrateFor(screenQualityRef.current),
-    fps: qualityDims(screenQualityRef.current)?.[2],
+    fps: targetFps(screenQualityRef.current, codecModeRef.current),
   }), []);
 
   // Troca de qualidade/codec no servidor de mídia = publicar de novo
@@ -139,13 +137,7 @@ export function useScreenShare(options: ScreenShareOptions) {
     }
     pickedRef.current = false;
     try {
-      const dims = qualityDims(screenQualityRef.current);
-      const videoReq: any = { displaySurface: "monitor" };
-      if (dims) {
-        videoReq.width = { ideal: dims[0] };
-        videoReq.height = { ideal: dims[1] };
-        videoReq.frameRate = { ideal: dims[2], max: dims[2] };
-      }
+      const videoReq: any = { displaySurface: "monitor", ...captureConstraints(screenQualityRef.current, codecModeRef.current) };
       const stream: any = await (navigator.mediaDevices as any).getDisplayMedia({ video: videoReq, audio: true });
       const track = stream.getVideoTracks()[0];
       const audioTrack = stream.getAudioTracks()[0];
@@ -196,13 +188,60 @@ export function useScreenShare(options: ScreenShareOptions) {
     codecModeRef.current = mode;
     const track = screenTrackRef.current;
     if (!screenOn || !track) return;
+    await applyScreenQuality(track, screenQualityRef.current);
     if (await republishSfu()) { console.log(`[voz] codec tela: ${mode}`); return; }
     for (const pc of peersRef.current.values()) {
       await tuneVideoSender(pc, track, { screen: true, maxBitrate: videoBitrateFor(screenQualityRef.current), codec: mode, fps: qualityDims(screenQualityRef.current)?.[2] }).catch(() => {});
     }
     await renegotiate();
     console.log(`[voz] codec tela: ${mode}`);
-  }, [screenOn, peersRef, renegotiate, republishSfu]);
+  }, [screenOn, peersRef, renegotiate, republishSfu, applyScreenQuality]);
+
+  // Mede o que está saindo (2/s) para o indicador de quem transmite
+  useEffect(() => {
+    if (!screenOn) { statsPrevRef.current = null; return; }
+    let alive = true;
+    const startedAt = Date.now();
+    const iv = setInterval(async () => {
+      const track = screenTrackRef.current;
+      if (!track) return;
+      let sender: RTCRtpSender | null = null;
+      if (sfuIdRef.current) sender = sfuRef.current?.videoSender() ?? null;
+      else {
+        for (const pc of peersRef.current.values()) {
+          const s = pc.getSenders().find((x) => x.track === track);
+          if (s) { sender = s; break; }
+        }
+      }
+      if (!sender) { if (alive) setSendStats(null); return; }
+      try {
+        const report = await sender.getStats();
+        let out: any = null;
+        report.forEach((r: any) => {
+          if (r.type === "outbound-rtp" && r.kind === "video" && (!out || (r.bytesSent || 0) > (out.bytesSent || 0))) out = r;
+        });
+        if (!out || !alive) return;
+        // Quadros entregues pela captura (Chrome/Edge expõem track.stats)
+        const frames: number | null = typeof (track as any).stats?.totalFrames === "number" ? (track as any).stats.totalFrames : null;
+        const now = { bytes: out.bytesSent || 0, ts: out.timestamp || performance.now(), frames };
+        const prev = statsPrevRef.current;
+        statsPrevRef.current = now;
+        if (!prev || now.ts <= prev.ts) return;
+        const dt = (now.ts - prev.ts) / 1000;
+        setSendStats({
+          fps: Math.round(out.framesPerSecond || 0),
+          captureFps: frames !== null && prev.frames !== null ? Math.round((frames - prev.frames) / dt) : null,
+          target: targetFps(screenQualityRef.current, codecModeRef.current),
+          width: out.frameWidth || 0,
+          height: out.frameHeight || 0,
+          mbps: Math.round(((now.bytes - prev.bytes) * 8) / dt / 1e4) / 100,
+          limitation: out.qualityLimitationReason || "none",
+          warmup: Date.now() - startedAt < 15_000,
+        });
+      } catch {}
+    }, 2000);
+    return () => { alive = false; clearInterval(iv); };
+  }, [screenOn, peersRef]);
 
   const cleanupScreen = useCallback(() => {
     if (sfuIdRef.current) { sfuIdRef.current = null; sfuRef.current?.unpublish(); }
@@ -214,7 +253,8 @@ export function useScreenShare(options: ScreenShareOptions) {
     screenQualityRef.current = "auto";
     setCodecMode(defaultCodec);
     codecModeRef.current = defaultCodec;
-    setSendStats("");
+    setSendStats(null);
+    statsPrevRef.current = null;
   }, [defaultCodec]);
 
   return {

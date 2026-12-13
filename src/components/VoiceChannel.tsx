@@ -4,7 +4,7 @@ import { createClient } from "@/lib/supabase";
 import { Mic, MicOff, PhoneOff, Headphones, HeadphoneOff, Volume2, Video, VideoOff, Monitor, MonitorOff, Maximize2, X, Waves, Eye, EyeOff } from "lucide-react";
 import { useVoice } from "@/context/VoiceContext";
 import { hasTurnConfigured } from "@/lib/ice";
-import { SCREEN_QUALITIES, qualityLabel, VIDEO_BITRATE, tuneVideoSender } from "@/lib/video";
+import { SCREEN_QUALITIES, qualityLabel, VIDEO_BITRATE, tuneVideoSender, diagnoseSend } from "@/lib/video";
 import { pickPeerVideosWithSfu, VOICE_HEARTBEAT_MS } from "@/lib/voice-tracks";
 import { useSfuScreen } from "@/hooks/voice/useSfuScreen";
 import Avatar from "@/components/Avatar";
@@ -617,6 +617,25 @@ export default function VoiceChannel({ channelId, username, status, channelName,
               </button>
             </div>
           )}
+          {screenShare.screenOn && screenShare.sendStats && (() => {
+            const s = screenShare.sendStats;
+            const d = diagnoseSend(s);
+            const color = d.level === "ok" ? "bg-success" : d.level === "warn" ? "bg-yellow-500" : "bg-danger";
+            return (
+              <div
+                className="flex items-center gap-2 bg-surface rounded-full px-3 py-1 text-xs text-zinc-300 whitespace-nowrap"
+                title={d.reason || "Transmissão saindo na taxa esperada"}
+                data-testid="send-stats"
+              >
+                <span className={`w-2 h-2 rounded-full ${color}`} />
+                <span className="font-semibold text-foreground">{s.fps}/{s.target} fps</span>
+                {s.width > 0 && <span>{s.width}×{s.height}</span>}
+                <span>{s.mbps.toFixed(1)} Mbps</span>
+                {s.captureFps !== null && <span className="text-zinc-400">captura {s.captureFps} fps</span>}
+                {d.short && <span className={d.level === "bad" ? "text-danger font-semibold" : "text-yellow-400 font-semibold"}>{s.warmup && d.short === "Ajustando…" ? d.short : `Gargalo: ${d.short}`}</span>}
+              </div>
+            );
+          })()}
           <button onClick={leave} className="bg-danger hover:bg-danger-hover text-white px-4 py-1.5 rounded-full text-sm font-medium flex items-center gap-2"><PhoneOff className="w-4 h-4" /> Sair</button>
         </div>
       </div>

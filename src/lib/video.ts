@@ -164,3 +164,53 @@ export function qualityDims(quality: ScreenQuality): [number, number, number] | 
   const [w, h, fps] = SPECS[quality];
   return [w, h, fps];
 }
+
+// Taxa de quadros alvo da captura. "Auto" no modo Fluido pede 60 fps: sem
+// isso o navegador captura a tela a 30 fps e jogos ficam travados.
+export function targetFps(q: ScreenQuality, codec: CodecMode): number {
+  return qualityDims(q)?.[2] ?? (codec === "smooth" ? 60 : 30);
+}
+
+export function captureConstraints(q: ScreenQuality, codec: CodecMode): MediaTrackConstraints {
+  const dims = qualityDims(q);
+  const fps = targetFps(q, codec);
+  const c: MediaTrackConstraints = { frameRate: { ideal: fps, max: fps } };
+  if (dims) {
+    c.width = { ideal: dims[0] };
+    c.height = { ideal: dims[1] };
+  }
+  return c;
+}
+
+export type SendStats = {
+  fps: number; // quadros enviados por segundo
+  captureFps: number | null; // quadros que a captura entregou (null = navegador não informa)
+  target: number;
+  width: number;
+  height: number;
+  mbps: number;
+  limitation: string; // cpu | bandwidth | none | other
+  warmup?: boolean; // primeiros segundos: a conexão ainda está subindo a qualidade
+};
+
+export type SendDiagnosis = { level: "ok" | "warn" | "bad"; short: string | null; reason: string | null };
+
+// Diz para quem transmite onde está o gargalo quando a taxa cai
+export function diagnoseSend(s: SendStats): SendDiagnosis {
+  const ratio = s.target > 0 ? s.fps / s.target : 1;
+  const level: SendDiagnosis["level"] = ratio >= 0.85 ? "ok" : ratio >= 0.6 ? "warn" : "bad";
+  if (s.warmup && (s.limitation === "bandwidth" || level !== "ok")) {
+    return { level: "warn", short: "Ajustando…", reason: "Início da transmissão: a qualidade sobe nos primeiros segundos" };
+  }
+  if (s.limitation === "cpu") {
+    return { level: level === "ok" ? "warn" : level, short: "CPU/GPU", reason: "Processador/placa de vídeo sobrecarregados: o codificador está reduzindo a qualidade" };
+  }
+  if (s.limitation === "bandwidth") {
+    return { level: level === "ok" ? "warn" : level, short: "Internet", reason: "Internet: o envio está limitado pela sua conexão" };
+  }
+  if (level === "ok") return { level, short: null, reason: null };
+  if (s.captureFps !== null && s.captureFps < s.target * 0.85) {
+    return { level, short: "Captura", reason: "Captura: o navegador está recebendo poucos quadros da tela (jogo usando toda a placa de vídeo ou janela em tela cheia exclusiva)" };
+  }
+  return { level, short: "Captura", reason: "A tela está chegando abaixo da taxa alvo (jogo ou captura do navegador)" };
+}
