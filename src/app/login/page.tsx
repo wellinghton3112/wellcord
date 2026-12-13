@@ -8,7 +8,8 @@ import { loadSettings, applyTheme } from "@/components/modals/SettingsModal";
 export default function LoginPage() {
   const supabase = useMemo(() => createClient(), []);
   const router = useRouter();
-  const [mode, setMode] = useState<"login" | "register">("login");
+  const [mode, setMode] = useState<"login" | "register" | "forgot">("login");
+  const [info, setInfo] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [username, setUsername] = useState("");
@@ -19,7 +20,31 @@ export default function LoginPage() {
   useEffect(() => {
     const s = loadSettings();
     applyTheme(s.theme, s.accentColor);
+    const q = new URLSearchParams(window.location.search);
+    /* eslint-disable react-hooks/set-state-in-effect -- lê a URL uma vez ao abrir */
+    if (q.get("forgot")) setMode("forgot");
+    if (q.get("error") === "confirmacao_falhou") setError("Link inválido ou expirado. Peça um novo e abra-o no mesmo navegador em que pediu.");
+    /* eslint-enable react-hooks/set-state-in-effect */
   }, []);
+
+  // Esqueci minha senha: o link volta por /auth/callback e cai em /reset-password
+  const sendReset = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError("");
+    setInfo("");
+    setLoading(true);
+    const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+      redirectTo: `${window.location.origin}/auth/callback?next=/reset-password`,
+    });
+    setLoading(false);
+    if (error) {
+      if ((error as { status?: number }).status === 429 || /rate limit|seconds/i.test(error.message)) setError("Muitos pedidos seguidos. Espere alguns minutos e tente de novo.");
+      else setError(error.message);
+      return;
+    }
+    // Não revela se o e-mail tem conta
+    setInfo("Se existir uma conta com esse e-mail, enviamos um link para criar uma nova senha. Confira também o spam/lixo eletrônico e abra o link neste mesmo navegador.");
+  };
 
   const handle = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -47,7 +72,7 @@ export default function LoginPage() {
         router.push(next);
       }
     } catch (err: any) {
-      setError(err.message);
+      setError(/invalid login credentials/i.test(err.message) ? "E-mail ou senha incorretos. Esqueceu a senha? Clique em \"Esqueci minha senha\"." : err.message);
     } finally {
       setLoading(false);
     }
@@ -66,6 +91,21 @@ export default function LoginPage() {
             <button onClick={() => setMode("register")} className={`flex-1 py-1.5 rounded-full text-sm font-medium ${mode === "register" ? "bg-surface-active text-foreground" : "text-zinc-400"}`}>Registrar</button>
           </div>
 
+          {mode === "forgot" ? (
+            <form onSubmit={sendReset} className="mt-6 space-y-4">
+              <p className="text-sm text-zinc-300">Digite o e-mail da sua conta. Vamos enviar um link para você criar uma nova senha.</p>
+              <div>
+                <label className="text-xs font-bold text-zinc-500 uppercase">Email *</label>
+                <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="voce@email.com" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2.5 text-foreground outline-none focus:border-accent" required autoFocus />
+              </div>
+              {error && <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded p-2">{error}</p>}
+              {info && <p className="text-sm text-success bg-success/10 border border-success/20 rounded p-2">{info}</p>}
+              <button type="submit" disabled={loading} className="w-full bg-accent hover:bg-accent-hover disabled:opacity-50 text-white font-medium py-2.5 rounded transition-colors">
+                {loading ? "Enviando..." : "Enviar link"}
+              </button>
+              <button type="button" onClick={() => { setMode("login"); setError(""); setInfo(""); }} className="w-full text-sm text-zinc-400 hover:text-foreground">Voltar para o login</button>
+            </form>
+          ) : (
           <form onSubmit={handle} className="mt-6 space-y-4">
             {mode === "register" && (
               <div>
@@ -80,13 +120,19 @@ export default function LoginPage() {
             <div>
               <label className="text-xs font-bold text-zinc-500 uppercase">Senha *</label>
               <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="••••••••" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2.5 text-foreground outline-none focus:border-accent" required />
-              <p className="text-xs text-zinc-400 mt-1">Mínimo 6 caracteres</p>
+              <div className="flex items-center justify-between mt-1">
+                <p className="text-xs text-zinc-400">Mínimo 6 caracteres</p>
+                {mode === "login" && (
+                  <button type="button" onClick={() => { setMode("forgot"); setError(""); }} className="text-xs text-accent hover:underline">Esqueci minha senha</button>
+                )}
+              </div>
             </div>
             {error && <p className="text-sm text-red-400 bg-red-400/10 border border-red-400/20 rounded p-2">{error}</p>}
             <button type="submit" disabled={loading} className="w-full bg-accent hover:bg-accent-hover disabled:opacity-50 text-white font-medium py-2.5 rounded transition-colors">
               {loading ? "Carregando..." : mode === "login" ? "Entrar" : "Criar conta"}
             </button>
           </form>
+          )}
           <p className="text-xs text-zinc-400 text-center mt-6">Ao registrar, você concorda com os Termos do WellCORD. Perfil salvo em Supabase Auth.</p>
           <p className="text-[10px] font-mono text-zinc-600 text-center mt-2">{APP_VERSION}</p>
         </div>
