@@ -573,7 +573,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   }
 
   return (
-    <div className="flex-1 flex flex-col p-4 gap-4 overflow-y-auto">
+    <div className="flex-1 min-h-0 flex flex-col p-4 gap-3 overflow-hidden">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <h2 className="font-bold flex items-center gap-2"><Volume2 className="w-5 h-5" /> Conectado — {peers.length + 1} no canal</h2>
         <div className="flex items-center gap-2">
@@ -609,7 +609,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         const hasRemoteVideo = !!remote && !hiddenVideo[expanded];
         const showVideo = isLocal ? (cameraOn || screenShare.screenOn) : hasRemoteVideo;
         return (
-          <div ref={expandedRef} className="w-full h-[48vh] min-h-[300px] bg-black rounded-lg overflow-hidden relative group shrink-0">
+          <div ref={expandedRef} className="w-full flex-1 min-h-[240px] bg-black rounded-lg overflow-hidden relative group">
             {showVideo ? (
               <video ref={expandedVideoRef} autoPlay playsInline muted className="w-full h-full object-contain bg-black" />
             ) : (
@@ -631,8 +631,17 @@ export default function VoiceChannel({ channelId, username, status, channelName,
 
       {(() => {
         const count = peers.length + 1;
-        const gridClass = count <= 1 ? "grid-cols-1" : count <= 2 ? "grid-cols-1 md:grid-cols-2" : count <= 4 ? "grid-cols-2" : "grid-cols-2 md:grid-cols-3";
-        return <div className={`grid ${gridClass} gap-3`}>
+        // Cards dimensionados pela ALTURA disponível: antes, com 1 pessoa, o card
+        // 16:9 ocupava a largura toda, ficava maior que a tela e cortava os botões.
+        const cols = count <= 1 ? 1 : count <= 4 ? 2 : 3;
+        const rows = Math.ceil(count / cols);
+        const reserved = 250 + rows * 64 + (rows - 1) * 12 + (peers.length === 0 ? 28 : 0);
+        const fitWidth = `min(${cols === 1 ? 960 : 1400}px, calc((100vh - ${reserved}px) / ${rows} * ${(16 * cols) / 9} + ${(cols - 1) * 12 + cols * 28}px))`;
+        const gridClass = expanded
+          ? "grid-cols-3 sm:grid-cols-4 lg:grid-cols-6"
+          : count <= 1 ? "grid-cols-1" : count <= 2 ? "grid-cols-1 md:grid-cols-2" : count <= 4 ? "grid-cols-2" : "grid-cols-2 md:grid-cols-3";
+        return <div className={expanded ? "shrink-0 max-h-44 overflow-y-auto" : "flex-1 min-h-0 overflow-y-auto flex flex-col items-center justify-center"}>
+        <div className={`grid ${gridClass} ${expanded ? "gap-2" : "gap-3"} w-full mx-auto`} style={expanded ? undefined : { maxWidth: fitWidth }}>
         <div onClick={() => setExpanded("local")} className={`bg-surface rounded-lg p-3 flex flex-col items-center gap-2 border-2 cursor-pointer hover:brightness-110 ${speaking["local"] && !muted ? "border-success shadow-lg shadow-success/30" : "border-success/30"} ${expanded === "local" ? "ring-2 ring-accent" : ""}`}>
           <div className="w-full aspect-video bg-black rounded overflow-hidden relative group">
             {screenShare.screenOn ? (
@@ -706,11 +715,12 @@ export default function VoiceChannel({ channelId, username, status, channelName,
             </div>
           );
         })}
-        {peers.length === 0 && <div className="col-span-full text-zinc-400 text-sm flex items-center justify-center py-8">Nenhum amigo na voz ainda. Compartilhe o link!</div>}
+      </div>
+        {peers.length === 0 && !expanded && <p className="text-zinc-400 text-sm text-center mt-3">Nenhum amigo na voz ainda. Compartilhe o link!</p>}
       </div>;
       })()}
 
-      <div className="mt-auto flex items-center justify-center gap-2 p-3 bg-surface rounded-lg flex-wrap">
+      <div className="shrink-0 flex items-center justify-center gap-2 p-3 bg-surface rounded-lg flex-wrap">
         <button onClick={toggleMute} className={`w-11 h-11 rounded-full flex items-center justify-center ${muted ? "bg-danger text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={muted ? "Ativar microfone" : "Mutar"}>
           {muted ? <MicOff className="w-5 h-5" /> : <Mic className="w-5 h-5" />}
         </button>
@@ -728,7 +738,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         </button>
         <button onClick={leave} className="w-11 h-11 rounded-full bg-danger hover:bg-danger-hover text-white flex items-center justify-center"><PhoneOff className="w-5 h-5" /></button>
       </div>
-      <p className="text-xs text-zinc-400 text-center">Dica: mutar/desmutar rápido. P2P mesh — funciona melhor com até 4 pessoas sem servidor TURN.{denoiseActive ? " RNNoise ligado: fundo suprimido por IA local." : ""}</p>
+      <p className="shrink-0 text-xs text-zinc-400 text-center">Dica: mutar/desmutar rápido. P2P mesh — funciona melhor com até 4 pessoas sem servidor TURN.{denoiseActive ? " RNNoise ligado: fundo suprimido por IA local." : ""}</p>
       {screenShare.showScreenPicker && (
         <ScreenPickerModal
           sources={screenShare.screenSources}

@@ -3,7 +3,7 @@ import { MAX_MESSAGE_CHARS } from "@/lib/chat-types";
 import { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import {
   Hash, Send, Smile, Phone, Video, Pin, UserPlus, Menu,
-  Search, Plus, ChevronUp, ChevronDown, Loader2, BarChart3, X, Check, ArrowDown, Bookmark, Timer,
+  Search, Plus, ChevronUp, ChevronDown, Loader2, BarChart3, X, Check, ArrowDown, Bookmark, Timer, Volume2,
 } from "lucide-react";
 import type { Channel, DMConversation, DMMessage, Message, PendingFile, Poll, PresenceUser, ReactionMap, ReplyTarget } from "@/lib/chat-types";
 import type { TypingUser } from "@/hooks/useTyping";
@@ -369,9 +369,9 @@ export default function ChatArea(props: Props) {
         <>
           <div className="h-12 flex items-center px-4 gap-3 border-b border-border-strong shadow-sm shrink-0">
             <button onClick={() => setShowMobileSidebar(true)} className="lg:hidden p-2 -ml-2 bg-surface hover:bg-surface-active rounded-lg"><Menu className="w-5 h-5" /></button>
-            <Hash className="w-5 h-5 text-zinc-400" /><span className="font-bold">{currentChannel?.name}</span>
+            {inVoiceView ? <Volume2 className="w-5 h-5 text-zinc-400" /> : <Hash className="w-5 h-5 text-zinc-400" />}<span className="font-bold">{currentChannel?.name}</span>
             <span className="w-px h-6 bg-border mx-2" />
-            <span className="text-sm text-zinc-400 truncate hidden sm:block">Canal de texto{currentChannel?.slow_mode_seconds ? ` • Slow mode: ${formatSlowMode(currentChannel.slow_mode_seconds)}` : ""}</span>
+            <span className="text-sm text-zinc-400 truncate hidden sm:block">{inVoiceView ? "Canal de voz" : "Canal de texto"}{currentChannel?.slow_mode_seconds ? ` • Slow mode: ${formatSlowMode(currentChannel.slow_mode_seconds)}` : ""}</span>
             {onSetSlowMode && currentChannel?.type === "text" && (
               <label className="hidden md:flex items-center gap-1 text-zinc-400 hover:text-foreground" title="Slow mode do canal">
                 <Timer className="w-4 h-4" />
@@ -393,7 +393,7 @@ export default function ChatArea(props: Props) {
           <div
             ref={channelScroll.listRef}
             onScroll={(e) => channelScroll.trackScroll(e.currentTarget)}
-            className="flex-1 overflow-y-auto p-4 space-y-1 flex flex-col relative"
+            className={inVoiceView ? "flex-1 min-h-0 flex flex-col relative" : "flex-1 overflow-y-auto p-4 space-y-1 flex flex-col relative"}
           >
             {loadingOlder && <p className="text-center text-xs text-zinc-400 py-2">Carregando mais...</p>}
             {loadingMessages && !inVoiceView && <MessageSkeleton count={6} />}
