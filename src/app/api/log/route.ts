@@ -4,7 +4,7 @@ type LogEntry = {
   level: string;
   message: string;
   context?: string;
-  data?: any;
+  data?: unknown;
   timestamp: string;
   url?: string;
   userAgent?: string;
@@ -14,14 +14,22 @@ type LogEntry = {
 // Em produção, integrar com Datadog/Sentry/etc
 const logs: LogEntry[] = [];
 const MAX_LOGS = 200;
+const MAX_ENTRY_BYTES = 16 * 1024;
+const LEVELS = new Set(["debug", "info", "warn", "error"]);
 
 export async function POST(req: Request) {
   try {
-    const entry: LogEntry = await req.json();
+    const raw = await req.text();
+    if (raw.length > MAX_ENTRY_BYTES) {
+      return NextResponse.json({ ok: false }, { status: 413 });
+    }
+    const entry = JSON.parse(raw) as LogEntry;
 
-    if (!entry.message || !entry.level) {
+    if (typeof entry?.message !== "string" || !LEVELS.has(entry.level)) {
       return NextResponse.json({ ok: false }, { status: 400 });
     }
+    entry.message = entry.message.slice(0, 2000);
+    if (typeof entry.context === "string") entry.context = entry.context.slice(0, 100);
 
     // Store em memória
     logs.push(entry);
@@ -46,16 +54,21 @@ export async function POST(req: Request) {
   }
 }
 
-// GET para ver logs (protegido por token)
+// GET para ver logs (protegido por token). Sem LOG_VIEWER_TOKEN configurado,
+// a leitura fica desabilitada (antes havia um token padrão público no código).
 export async function GET(req: Request) {
+  const token = process.env.LOG_VIEWER_TOKEN;
+  if (!token) {
+    return NextResponse.json({ error: "Log viewer disabled" }, { status: 404 });
+  }
   const auth = req.headers.get("authorization");
-  if (auth !== `Bearer ${process.env.LOG_VIEWER_TOKEN || "wellcord-logs-2026"}`) {
+  if (auth !== `Bearer ${token}`) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
   const url = new URL(req.url);
   const level = url.searchParams.get("level");
-  const limit = parseInt(url.searchParams.get("limit") || "50");
+  const limit = Math.min(Math.max(parseInt(url.searchParams.get("limit") || "50", 10) || 50, 1), MAX_LOGS);
 
   let filtered = logs;
   if (level) filtered = filtered.filter((l) => l.level === level);

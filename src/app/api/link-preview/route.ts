@@ -1,40 +1,44 @@
 import { NextResponse } from "next/server";
+import { isPublicUrl } from "@/lib/net-guard";
+import { extractMeta, type LinkEmbedData } from "@/lib/link-meta";
 
-export type LinkEmbedData = {
-  url: string;
-  title: string | null;
-  description: string | null;
-  image: string | null;
-  siteName: string | null;
-  favicon: string | null;
-};
+export type { LinkEmbedData };
 
 const cache = new Map<string, { data: LinkEmbedData; ts: number }>();
 const CACHE_TTL = 1000 * 60 * 30; // 30 min
+const CACHE_MAX = 500;
+const MAX_BYTES = 512 * 1024; // só o <head> interessa; não baixa páginas enormes
+const MAX_REDIRECTS = 3;
 
-function extractMeta(html: string, url: string): LinkEmbedData {
-  const get = (prop: string) => {
-    const ogMatch = html.match(new RegExp(`<meta[^>]*property="${prop}"[^>]*content="([^"]*)"`, "i"));
-    if (ogMatch) return ogMatch[1];
-    const nameMatch = html.match(new RegExp(`<meta[^>]*name="${prop}"[^>]*content="([^"]*)"`, "i"));
-    if (nameMatch) return nameMatch[1];
-    return null;
-  };
-
-  const title = get("og:title") || get("twitter:title");
-  const description = get("og:description") || get("twitter:description") || get("description");
-  let image = get("og:image") || get("twitter:image");
-  const siteName = get("og:site_name");
-  const favicon = (() => {
-    const m = html.match(/<link[^>]*rel="(?:shortcut )?icon"[^>]*href="([^"]*)"/i);
-    return m ? m[1] : null;
-  })();
-
-  if (image && !image.startsWith("http")) {
-    try { image = new URL(image, url).href; } catch {}
+function cacheSet(key: string, data: LinkEmbedData) {
+  if (cache.size >= CACHE_MAX) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
   }
+  cache.set(key, { data, ts: Date.now() });
+}
 
-  return { url, title, description, image, siteName, favicon };
+async function readLimited(res: Response, max: number): Promise<string> {
+  if (!res.body) return "";
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (total < max) {
+    const { done, value } = await reader.read();
+    if (done || !value) break;
+    chunks.push(value);
+    total += value.byteLength;
+  }
+  reader.cancel().catch(() => {});
+  const buf = new Uint8Array(Math.min(total, max));
+  let off = 0;
+  for (const c of chunks) {
+    const slice = c.subarray(0, Math.min(c.byteLength, buf.length - off));
+    buf.set(slice, off);
+    off += slice.byteLength;
+    if (off >= buf.length) break;
+  }
+  return new TextDecoder("utf-8", { fatal: false }).decode(buf);
 }
 
 export async function GET(req: Request) {
@@ -54,20 +58,41 @@ export async function GET(req: Request) {
   }
 
   try {
-    const res = await fetch(url.href, {
-      headers: { "User-Agent": "Mozilla/5.0 (compatible; WellcordBot/1.0)" },
-      signal: AbortSignal.timeout(5000),
-      redirect: "follow",
-    });
+    // Redirects seguidos manualmente: cada salto é validado contra SSRF
+    let current = url;
+    let res: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      if (!(await isPublicUrl(current))) {
+        return NextResponse.json({ error: "Blocked host" }, { status: 400 });
+      }
+      res = await fetch(current.href, {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; WellcordBot/1.0)", Accept: "text/html,application/xhtml+xml" },
+        signal: AbortSignal.timeout(5000),
+        redirect: "manual",
+      });
+      const loc = res.headers.get("location");
+      if (res.status >= 300 && res.status < 400 && loc) {
+        current = new URL(loc, current);
+        res = null;
+        continue;
+      }
+      break;
+    }
+    if (!res) return NextResponse.json({ error: "Too many redirects" }, { status: 502 });
+    if (!res.ok) return NextResponse.json({ error: `Upstream ${res.status}` }, { status: 502 });
+
     const ct = res.headers.get("content-type") || "";
     if (!ct.includes("text/html") && !ct.includes("application/xhtml")) {
+      res.body?.cancel().catch(() => {});
       return NextResponse.json({ error: "Not HTML" }, { status: 422 });
     }
-    const html = await res.text();
-    const data = extractMeta(html, url.href);
-    cache.set(url.href, { data, ts: Date.now() });
-    return NextResponse.json(data);
-  } catch (e: any) {
-    return NextResponse.json({ error: e?.message || "Fetch failed" }, { status: 502 });
+    const html = await readLimited(res, MAX_BYTES);
+    const data = extractMeta(html, current.href);
+    data.url = url.href;
+    cacheSet(url.href, data);
+    return NextResponse.json(data, { headers: { "Cache-Control": "public, max-age=1800" } });
+  } catch (e: unknown) {
+    const message = e instanceof Error ? e.message : "Fetch failed";
+    return NextResponse.json({ error: message }, { status: 502 });
   }
 }

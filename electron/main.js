@@ -167,12 +167,29 @@ function createWindow() {
   });
   mainWindow.loadURL(START_URL);
   // Links externos abrem no navegador
+  // Compara a ORIGEM (startsWith aceitava ex.: https://app.com.evil.com) e só
+  // repassa ao sistema esquemas seguros (nada de file://, smb://, etc.)
+  const appOrigin = (() => { try { return new URL(START_URL).origin; } catch { return null; } })();
+  const isAppUrl = (url) => { try { return new URL(url).origin === appOrigin; } catch { return false; } };
+  const openSafeExternal = (url) => {
+    try {
+      const { protocol } = new URL(url);
+      if (["http:", "https:", "mailto:"].includes(protocol)) shell.openExternal(url).catch(() => {});
+    } catch {}
+  };
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
-    if (!url.startsWith(START_URL)) {
-      shell.openExternal(url).catch(() => {});
+    if (!isAppUrl(url)) {
+      openSafeExternal(url);
       return { action: "deny" };
     }
     return { action: "allow" };
+  });
+  // Navegação da janela principal para fora do app abre no navegador
+  mainWindow.webContents.on("will-navigate", (e, url) => {
+    if (!isAppUrl(url)) {
+      e.preventDefault();
+      openSafeExternal(url);
+    }
   });
   // Minimizar vai pra tray em vez de fechar
   mainWindow.on("close", (e) => {
