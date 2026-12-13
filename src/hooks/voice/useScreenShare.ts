@@ -1,23 +1,37 @@
 "use client";
-import { useRef, useState, useCallback } from "react";
+import { useRef, useState, useCallback, useEffect } from "react";
 import { tuneVideoSender, videoBitrateFor, qualityDims, type ScreenQuality, type CodecMode } from "@/lib/video";
 import { markScreenTrack } from "@/lib/voice-tracks";
+import type { SfuPublishOpts } from "@/hooks/voice/useSfuScreen";
+
+type SfuApi = {
+  available: boolean;
+  publish: (video: MediaStreamTrack, audio: MediaStreamTrack | null, o: SfuPublishOpts) => Promise<string | null>;
+  unpublish: () => Promise<void>;
+};
 
 type ScreenShareOptions = {
   peersRef: React.MutableRefObject<Map<string, RTCPeerConnection>>;
   localVideoRef: React.MutableRefObject<HTMLVideoElement | null>;
   renegotiate: () => Promise<void>;
   setError: (msg: string) => void;
+  sfu?: SfuApi;
 };
 
 export function useScreenShare(options: ScreenShareOptions) {
-  const { peersRef, localVideoRef, renegotiate, setError } = options;
+  const { peersRef, localVideoRef, renegotiate, setError, sfu } = options;
+  const sfuRef = useRef(sfu);
+  useEffect(() => { sfuRef.current = sfu; });
+  // Com servidor de mídia o padrão é H264 por hardware (fluido, ideal p/ jogos)
+  const defaultCodec: CodecMode = sfu?.available ? "smooth" : "sharp";
+  // Identidade no LiveKit enquanto a tela sai pelo servidor (null = P2P)
+  const sfuIdRef = useRef<string | null>(null);
 
   const [screenOn, setScreenOn] = useState(false);
   const [screenQuality, setScreenQuality] = useState<ScreenQuality>("auto");
   const screenQualityRef = useRef<ScreenQuality>("auto");
-  const [codecMode, setCodecMode] = useState<CodecMode>("sharp");
-  const codecModeRef = useRef<CodecMode>("sharp");
+  const [codecMode, setCodecMode] = useState<CodecMode>(defaultCodec);
+  const codecModeRef = useRef<CodecMode>(defaultCodec);
   const [showScreenPicker, setShowScreenPicker] = useState(false);
   const [screenSources, setScreenSources] = useState<{ id: string; name: string; screen: boolean; thumbnail: string | null }[] | null>(null);
   const pickedRef = useRef(false);
@@ -39,10 +53,33 @@ export function useScreenShare(options: ScreenShareOptions) {
     }
   }, []);
 
+  const sfuOpts = useCallback((): SfuPublishOpts => ({
+    codec: codecModeRef.current,
+    maxBitrate: videoBitrateFor(screenQualityRef.current),
+    fps: qualityDims(screenQualityRef.current)?.[2],
+  }), []);
+
+  // Troca de qualidade/codec no servidor de mídia = publicar de novo
+  const republishSfu = useCallback(async () => {
+    const track = screenTrackRef.current;
+    if (!sfuIdRef.current || !track) return false;
+    const audio = screenStreamRef.current?.getAudioTracks()[0] || null;
+    const id = await sfuRef.current?.publish(track, audio, sfuOpts());
+    if (!id) setError("Não foi possível aplicar a mudança na transmissão");
+    return true;
+  }, [sfuOpts, setError]);
+
   const stopScreen = useCallback(async () => {
     const tracks = screenStreamRef.current?.getTracks() || [];
     screenStreamRef.current = null;
     screenTrackRef.current = null;
+    if (sfuIdRef.current) {
+      sfuIdRef.current = null;
+      await sfuRef.current?.unpublish();
+      tracks.forEach((t) => { t.onended = null; t.stop(); });
+      setScreenOn(false);
+      return;
+    }
     if (tracks.length) {
       tracks.forEach((t) => { t.onended = null; t.stop(); });
       peersRef.current.forEach((pc) => {
@@ -64,16 +101,25 @@ export function useScreenShare(options: ScreenShareOptions) {
       localVideoRef.current.srcObject = new MediaStream([track]);
       await localVideoRef.current.play().catch(() => {});
     }
+    // "Parar de compartilhar" do navegador encerra a trilha
+    track.onended = () => { if (screenTrackRef.current === track) stopScreen(); };
+    if (sfuRef.current?.available) {
+      const id = await sfuRef.current.publish(track, audioTrack, sfuOpts());
+      if (id) {
+        sfuIdRef.current = id;
+        console.log("[voz] tela via servidor de mídia");
+        setScreenOn(true);
+        return;
+      }
+    }
     peersRef.current.forEach((pc) => {
       try { pc.addTrack(track, stream); } catch {}
       if (audioTrack) { try { pc.addTrack(audioTrack, stream); } catch {} }
       tuneVideoSender(pc, track, { screen: true, maxBitrate: videoBitrateFor(screenQualityRef.current), codec: codecModeRef.current, fps: qualityDims(screenQualityRef.current)?.[2] }).catch(() => {});
     });
-    // "Parar de compartilhar" do navegador encerra a trilha
-    track.onended = () => { if (screenTrackRef.current === track) stopScreen(); };
     setScreenOn(true);
     await renegotiate();
-  }, [peersRef, localVideoRef, renegotiate, applyScreenQuality, stopScreen]);
+  }, [peersRef, localVideoRef, renegotiate, applyScreenQuality, stopScreen, sfuOpts]);
 
   const toggleScreen = useCallback(async () => {
     if (screenOn) {
@@ -124,6 +170,7 @@ export function useScreenShare(options: ScreenShareOptions) {
     const track = screenTrackRef.current;
     if (screenOn && track) {
       await applyScreenQuality(track, q);
+      if (await republishSfu()) return;
       const bitrate = videoBitrateFor(q);
       const fps = qualityDims(q)?.[2];
       for (const pc of peersRef.current.values()) {
@@ -142,31 +189,33 @@ export function useScreenShare(options: ScreenShareOptions) {
         }
       }
     }
-  }, [screenOn, peersRef, applyScreenQuality]);
+  }, [screenOn, peersRef, applyScreenQuality, republishSfu]);
 
   const changeCodecMode = useCallback(async (mode: CodecMode) => {
     setCodecMode(mode);
     codecModeRef.current = mode;
     const track = screenTrackRef.current;
     if (!screenOn || !track) return;
+    if (await republishSfu()) { console.log(`[voz] codec tela: ${mode}`); return; }
     for (const pc of peersRef.current.values()) {
       await tuneVideoSender(pc, track, { screen: true, maxBitrate: videoBitrateFor(screenQualityRef.current), codec: mode, fps: qualityDims(screenQualityRef.current)?.[2] }).catch(() => {});
     }
     await renegotiate();
     console.log(`[voz] codec tela: ${mode}`);
-  }, [screenOn, peersRef, renegotiate]);
+  }, [screenOn, peersRef, renegotiate, republishSfu]);
 
   const cleanupScreen = useCallback(() => {
+    if (sfuIdRef.current) { sfuIdRef.current = null; sfuRef.current?.unpublish(); }
     screenStreamRef.current?.getTracks().forEach((t) => { t.onended = null; t.stop(); });
     screenStreamRef.current = null;
     screenTrackRef.current = null;
     setScreenOn(false);
     setScreenQuality("auto");
     screenQualityRef.current = "auto";
-    setCodecMode("sharp");
-    codecModeRef.current = "sharp";
+    setCodecMode(defaultCodec);
+    codecModeRef.current = defaultCodec;
     setSendStats("");
-  }, []);
+  }, [defaultCodec]);
 
   return {
     screenOn,
@@ -179,6 +228,7 @@ export function useScreenShare(options: ScreenShareOptions) {
     screenSources,
     screenTrackRef,
     screenStreamRef,
+    sfuIdRef,
     sendStats,
     setSendStats,
     statsPrevRef,
