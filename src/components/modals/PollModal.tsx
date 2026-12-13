@@ -36,6 +36,7 @@ export default function PollModal({ onClose, onCreate }: Props) {
         <h2 className="text-xl font-bold mb-1 flex items-center gap-2"><BarChart3 className="w-5 h-5" /> Nova enquete</h2>
         <p className="text-sm text-zinc-400 mb-4">Um voto por pessoa (dá pra trocar).</p>
         <input
+          maxLength={300}
           value={question}
           onChange={(e) => setQuestion(e.target.value)}
           placeholder="Pergunta: onde almoçar?"
@@ -46,6 +47,7 @@ export default function PollModal({ onClose, onCreate }: Props) {
           {options.map((o, i) => (
             <div key={i} className="flex items-center gap-2">
               <input
+                maxLength={200}
                 value={o}
                 onChange={(e) => setOpt(i, e.target.value)}
                 placeholder={`Opção ${i + 1}`}

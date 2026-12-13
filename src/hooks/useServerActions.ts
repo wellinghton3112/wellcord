@@ -1,4 +1,5 @@
 "use client";
+import { imageFileError } from "@/lib/upload";
 import { useState } from "react";
 import type { Server } from "@/lib/chat-types";
 import { toast, confirmDialog } from "@/lib/ui";
@@ -56,6 +57,8 @@ export function useServerActions(
     setCreatingServer(true);
     let image_url: string | null = editingServer?.image_url || null;
     if (newServerImage) {
+      const bad = imageFileError(newServerImage);
+      if (bad) { toast(bad); setCreatingServer(false); return; }
       const ext = newServerImage.name.split(".").pop();
       const path = `${userId}/${Date.now()}.${ext}`;
       const { error: upErr } = await supabase.storage.from("server-icons").upload(path, newServerImage);
@@ -144,6 +147,8 @@ export function useServerActions(
     setCreatingChannel(true);
     let image_url: string | null = null;
     if (newChannelImage) {
+      const bad = imageFileError(newChannelImage);
+      if (bad) { toast(bad); setCreatingChannel(false); return; }
       const ext = newChannelImage.name.split(".").pop();
       const path = `${userId}/${currentServer.id}/${Date.now()}.${ext}`;
       const { error: upErr } = await supabase.storage.from("channel-icons").upload(path, newChannelImage);

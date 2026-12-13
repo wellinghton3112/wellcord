@@ -30,7 +30,7 @@ export default function ServerModal(props: Props) {
         <div className="space-y-4">
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Nome *</label>
-            <input value={newServerName} onChange={(e) => setNewServerName(e.target.value)} placeholder="ex: Casa dos Amigos" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-white outline-none focus:border-accent" autoFocus />
+            <input maxLength={100} value={newServerName} onChange={(e) => setNewServerName(e.target.value)} placeholder="ex: Casa dos Amigos" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-white outline-none focus:border-accent" autoFocus />
           </div>
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Ícone</label>

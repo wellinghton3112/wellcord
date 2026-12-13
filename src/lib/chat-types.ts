@@ -88,6 +88,8 @@ export type ReplyTarget = { id: string; user: string; content: string };
 export type PendingFile = { url: string; name: string; type: string };
 
 export const MAX_FILE_MB = 10;
+// Mesmo limite do banco (supabase-uploads-hardening.sql)
+export const MAX_MESSAGE_CHARS = 4000;
 
 export type PollOption = { id: string; label: string; position: number; votes: number; mine: boolean; voters: { id: string; username: string; avatar: string }[] };
 export type Poll = {

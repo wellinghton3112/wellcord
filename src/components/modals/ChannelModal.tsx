@@ -35,7 +35,7 @@ export default function ChannelModal(props: Props) {
         <div className="space-y-4">
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Nome do canal *</label>
-            <input value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} placeholder="ex: geral" onKeyDown={(e) => { if (e.key === "Enter" && newChannelName.trim() && !creatingChannel) onCreate(); }} className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-foreground outline-none focus:border-accent" autoFocus />
+            <input maxLength={100} value={newChannelName} onChange={(e) => setNewChannelName(e.target.value)} placeholder="ex: geral" onKeyDown={(e) => { if (e.key === "Enter" && newChannelName.trim() && !creatingChannel) onCreate(); }} className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2 text-foreground outline-none focus:border-accent" autoFocus />
           </div>
           <div>
             <label className="text-xs font-bold text-zinc-300 uppercase">Tipo</label>

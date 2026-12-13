@@ -1,4 +1,5 @@
 "use client";
+import { imageFileError } from "@/lib/upload";
 
 import { useState, useEffect, useRef, useMemo, useCallback } from "react";
 import { Menu, Users, Bell, X } from "lucide-react";
@@ -331,6 +332,8 @@ export default function DiscordClone() {
     try {
       let avatarUrl: string | null = avatarRemoved ? "😎" : avatar;
       if (avatarFile) {
+        const bad = imageFileError(avatarFile);
+        if (bad) { uiToast(bad); return; }
         const safe = avatarFile.name.replace(/[^a-zA-Z0-9._-]/g, "_");
         const path = `${user.id}/${Date.now()}-${safe}`;
         const { error: upErr } = await supabase.storage.from("avatars").upload(path, avatarFile);

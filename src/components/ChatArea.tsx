@@ -1,4 +1,5 @@
 "use client";
+import { MAX_MESSAGE_CHARS } from "@/lib/chat-types";
 import { useEffect, useRef, useState, useMemo, useCallback } from "react";
 import {
   Hash, Send, Smile, Phone, Video, Pin, UserPlus, Menu,
@@ -357,7 +358,7 @@ export default function ChatArea(props: Props) {
               <input ref={dmFileInputRef} type="file" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) onAttachDmFile(f); e.target.value = ""; }} />
               <div className="bg-surface rounded-lg flex items-center gap-2 px-3 py-2">
                 <button onClick={() => dmFileInputRef.current?.click()} className="w-7 h-7 rounded-full bg-zinc-500 flex items-center justify-center hover:bg-zinc-400 shrink-0" title="Anexar arquivo"><Plus className="w-4 h-4 text-[#383A40]" /></button>
-                <input ref={dmInputRef} value={dmInput} onChange={(e) => setDmInput(e.target.value)} onBlur={onBlurDM} onKeyDown={(e) => e.key === "Enter" && handleDMSend()} placeholder={`Mensagem para @${dmOther?.username || ""}`} className="flex-1 bg-transparent outline-none placeholder:text-zinc-400 text-[15px] min-w-0" />
+                <input ref={dmInputRef} maxLength={MAX_MESSAGE_CHARS} value={dmInput} onChange={(e) => setDmInput(e.target.value)} onBlur={onBlurDM} onKeyDown={(e) => e.key === "Enter" && handleDMSend()} placeholder={`Mensagem para @${dmOther?.username || ""}`} className="flex-1 bg-transparent outline-none placeholder:text-zinc-400 text-[15px] min-w-0" />
                 <button onClick={() => setComposerEmoji((v) => !v)} title="Emoji" className={`shrink-0 ${composerEmoji ? "text-yellow-300" : "text-zinc-400 hover:text-yellow-300"}`}><Smile className="w-5 h-5" /></button>
                 <button onClick={handleDMSend} className="bg-accent hover:bg-accent-hover text-white p-1.5 rounded-full"><Send className="w-4 h-4" /></button>
               </div>
@@ -505,7 +506,7 @@ export default function ChatArea(props: Props) {
               <div className="bg-surface rounded-lg flex items-center gap-2 px-3 py-2">
                 <button onClick={() => fileInputRef.current?.click()} className="w-7 h-7 rounded-full bg-zinc-500 flex items-center justify-center hover:bg-zinc-400 shrink-0" title="Anexar arquivo"><Plus className="w-4 h-4 text-[#383A40]" /></button>
                 <button onClick={() => useModalStore.getState().openModal("showPollModal")} className="w-7 h-7 rounded-full flex items-center justify-center hover:bg-zinc-500 shrink-0 text-zinc-400 hover:text-[#383A40]" title="Criar enquete"><BarChart3 className="w-4 h-4" /></button>
-                <input ref={channelInputRef} value={input} onChange={(e) => { setInput(e.target.value); setCmdIdx(0); }} onBlur={onBlurChannel} onKeyDown={(e) => {
+                <input ref={channelInputRef} maxLength={MAX_MESSAGE_CHARS} value={input} onChange={(e) => { setInput(e.target.value); setCmdIdx(0); }} onBlur={onBlurChannel} onKeyDown={(e) => {
                   if (showSlashMenu) {
                     if (e.key === "ArrowDown") { e.preventDefault(); setCmdIdx((i) => (i + 1) % slashSuggestions.length); return; }
                     if (e.key === "ArrowUp") { e.preventDefault(); setCmdIdx((i) => (i - 1 + slashSuggestions.length) % slashSuggestions.length); return; }

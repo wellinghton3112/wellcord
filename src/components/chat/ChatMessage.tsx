@@ -6,7 +6,7 @@ import Avatar from "@/components/Avatar";
 import { MarkdownText } from "@/lib/markdown";
 import { LinkEmbed } from "@/components/LinkEmbed";
 import { useLightbox } from "@/components/ImageLightbox";
-import { extractUrls } from "@/lib/links";
+import { extractUrls, safeAttachmentUrl } from "@/lib/links";
 import { EmbedList } from "@/components/chat/WebhookEmbed";
 import { QUICK_EMOJIS } from "@/lib/chat-types";
 
@@ -159,8 +159,10 @@ export function ReplyPreview({ target, clear }: { target: ReplyTarget | null; cl
   );
 }
 
-export function AttachmentBlock({ url, name, type }: { url?: string | null; name?: string | null; type?: string | null }) {
+export function AttachmentBlock({ url: rawUrl, name, type }: { url?: string | null; name?: string | null; type?: string | null }) {
   const openLightbox = useLightbox((s) => s.open);
+  // Nunca renderiza javascript:/data:/host estranho vindo do banco
+  const url = safeAttachmentUrl(rawUrl);
   if (!url) return null;
   const kind = (type || "").toLowerCase();
   const isImage = kind.startsWith("image/");

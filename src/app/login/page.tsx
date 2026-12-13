@@ -110,7 +110,7 @@ export default function LoginPage() {
             {mode === "register" && (
               <div>
                 <label className="text-xs font-bold text-zinc-500 uppercase">Nome de usuário *</label>
-                <input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="ex: wellington" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2.5 text-foreground outline-none focus:border-accent" required />
+                <input maxLength={32} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="ex: wellington" className="w-full mt-1 bg-surface border border-input-bg rounded px-3 py-2.5 text-foreground outline-none focus:border-accent" required />
               </div>
             )}
             <div>

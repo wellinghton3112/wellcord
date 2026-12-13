@@ -64,6 +64,7 @@ export default function UsernameModal({ userEmail, username, setUsername, avatar
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
+              maxLength={32}
               className="w-full mt-1 bg-input-bg border border-border rounded-lg px-3 py-2 outline-none focus:border-accent text-white transition-colors"
               placeholder="Seu nome"
               autoFocus
