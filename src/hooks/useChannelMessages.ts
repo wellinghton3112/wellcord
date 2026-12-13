@@ -248,7 +248,7 @@ export function useChannelMessages(supabase: any, user: any, username: string, s
       reply_content: reply?.content || null,
       mentions: mentionIds,
       file_url: file?.url || null,
-      file_name: file?.name || null,
+      file_name: file?.name?.slice(0, 255) || null,
       file_type: file?.type || null,
     });
     if (error) {

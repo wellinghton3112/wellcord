@@ -49,6 +49,7 @@ export default function RolesModal({ roles, onCreateRole, onUpdateRole, onDelete
         {/* Criar novo cargo */}
         <div className="flex gap-2 mb-4">
           <input
+            maxLength={100}
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             placeholder="Nome do cargo"

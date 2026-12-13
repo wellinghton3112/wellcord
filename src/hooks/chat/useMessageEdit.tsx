@@ -39,6 +39,7 @@ export function useMessageEdit() {
       return (
         <div className="mt-1 flex items-start gap-2">
           <textarea
+            maxLength={4000}
             value={value}
             onChange={(e) => update(e.target.value)}
             onKeyDown={(e) => {
