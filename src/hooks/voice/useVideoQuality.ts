@@ -1,6 +1,5 @@
 "use client";
 import { useEffect, useState, useRef } from "react";
-import { getVideoStats } from "@/lib/video";
 
 type Peer = {
   id: string;
@@ -10,40 +9,16 @@ type Peer = {
 };
 
 type VideoQualityOptions = {
-  screenOn: boolean;
   joined: boolean;
   peers: Peer[];
   peersRef: React.MutableRefObject<Map<string, RTCPeerConnection>>;
-  localStreamRef: React.MutableRefObject<MediaStream | null>;
 };
 
 export function useVideoQuality(options: VideoQualityOptions) {
-  const { screenOn, joined, peers, peersRef, localStreamRef } = options;
+  const { joined, peers, peersRef } = options;
 
   const [peerQuality, setPeerQuality] = useState<Record<string, { fps: number; bytes: number; limitation?: string }>>({});
   const peerQualityPrevRef = useRef<Map<string, { bytes: number; ts: number }>>(new Map());
-
-  // Leitura real do envio (1/s) enquanto transmite tela
-  useEffect(() => {
-    if (!screenOn) return;
-    const iv = setInterval(async () => {
-      try {
-        const track = localStreamRef.current?.getVideoTracks()[0];
-        if (!track) return;
-        let targetPc: RTCPeerConnection | undefined;
-        for (const pc of peersRef.current.values()) {
-          if (pc.getSenders().some((s) => s.track?.kind === "video")) {
-            targetPc = pc;
-            break;
-          }
-        }
-        if (!targetPc) return;
-        const s = await getVideoStats(targetPc, track);
-        if (!s) return;
-      } catch {}
-    }, 1000);
-    return () => clearInterval(iv);
-  }, [screenOn]);
 
   // Stats de qualidade por peer (2/s)
   useEffect(() => {

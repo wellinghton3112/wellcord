@@ -1,13 +1,14 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createClient } from "@/lib/supabase";
-import { Mic, MicOff, PhoneOff, Headphones, Volume2, Video, VideoOff, Monitor, MonitorOff, Maximize2, X, Waves, Eye, EyeOff } from "lucide-react";
+import { Mic, MicOff, PhoneOff, Headphones, HeadphoneOff, Volume2, Video, VideoOff, Monitor, MonitorOff, Maximize2, X, Waves, Eye, EyeOff } from "lucide-react";
 import { useVoice } from "@/context/VoiceContext";
 import { hasTurnConfigured } from "@/lib/ice";
-import { SCREEN_QUALITIES, qualityLabel, qualityDims, VIDEO_BITRATE, type ScreenQuality, type CodecMode } from "@/lib/video";
+import { SCREEN_QUALITIES, qualityLabel, VIDEO_BITRATE, tuneVideoSender } from "@/lib/video";
+import { pickPeerVideos, VOICE_HEARTBEAT_MS } from "@/lib/voice-tracks";
 import Avatar from "@/components/Avatar";
 import ScreenPickerModal from "@/components/modals/ScreenPickerModal";
-import { useWebRTC } from "@/hooks/voice/useWebRTC";
+import { useWebRTC, type RemoteVideos } from "@/hooks/voice/useWebRTC";
 import { useScreenShare } from "@/hooks/voice/useScreenShare";
 import { useNoiseSuppression } from "@/hooks/voice/useNoiseSuppression";
 import { useSpeakingDetection } from "@/hooks/voice/useSpeakingDetection";
@@ -27,7 +28,22 @@ type Peer = {
   username: string;
   avatar?: string;
   muted?: boolean;
+  deafened?: boolean;
+  screenId?: string | null;
+  cameraId?: string | null;
 };
+
+// Um <video> por trilha: se a câmera do outro foi desligada e religada, o
+// stream remoto pode ter uma trilha velha antes da nova.
+const trackStreams = new WeakMap<MediaStreamTrack, MediaStream>();
+function playable(stream: MediaStream | null) {
+  if (!stream) return null;
+  const vt = stream.getVideoTracks().filter((t) => t.readyState === "live").pop();
+  if (!vt) return null;
+  let s = trackStreams.get(vt);
+  if (!s) { s = new MediaStream([vt]); trackStreams.set(vt, s); }
+  return s;
+}
 
 export default function VoiceChannel({ channelId, username, status, channelName, serverName, avatar }: Props) {
   const supabase = useMemo(() => createClient(), []);
@@ -40,14 +56,15 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   const [cameraOn, setCameraOn] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [hiddenVideo, setHiddenVideo] = useState<Record<string, boolean>>({});
-  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
+  const [remoteVideos, setRemoteVideos] = useState<RemoteVideos>({});
   const [sessionChannel, setSessionChannel] = useState<string | null>(null);
 
   const expandedVideoRef = useRef<HTMLVideoElement>(null);
   const localVideoRef = useRef<HTMLVideoElement>(null);
   const expandedRef = useRef<HTMLDivElement>(null);
-  const localStreamRef = useRef<MediaStream | null>(null);
-  const rawStreamRef = useRef<MediaStream | null>(null);
+  const localStreamRef = useRef<MediaStream | null>(null); // mic (cru ou RNNoise) + câmera
+  const rawStreamRef = useRef<MediaStream | null>(null); // mic cru
+  const cameraTrackRef = useRef<MediaStreamTrack | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
   const analysersRef = useRef<Map<string, AnalyserNode>>(new Map());
   const channelRef = useRef<any>(null);
@@ -56,7 +73,10 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   const myIdRef = useRef<string>("");
   const joiningRef = useRef(false);
   const mutedRef = useRef(false);
+  const deafenedRef = useRef(false);
+  const mutedBeforeDeafenRef = useRef(false);
   const cleanedUpRef = useRef(false);
+  const authRef = useRef<{ userId: string; token: string } | null>(null);
 
   const {
     speaking,
@@ -68,46 +88,34 @@ export default function VoiceChannel({ channelId, username, status, channelName,
   const peersRef = useRef<Map<string, RTCPeerConnection>>(new Map());
   const renegotiateRef = useRef<() => Promise<void>>(async () => {});
 
-  const webrtc = useWebRTC({
-    myIdRef,
-    localStreamRef,
-    screenOn: false,
-    screenQualityRef: { current: "auto" } as React.MutableRefObject<any>,
-    codecModeRef: { current: "sharp" } as React.MutableRefObject<any>,
-    channelRef,
-    remoteAudiosRef: useRef(new Map<string, HTMLAudioElement>()),
-    remoteVideosRef: useRef(new Map<string, HTMLVideoElement>()),
-    analysersRef,
-    prevSpeakingRef: useRef<Record<string, boolean>>({}),
-    audioContextRef,
-    deafened,
-    setError,
-    setPeers,
-    setRemoteStreams,
-    setupAnalyser: setupSpeakingAnalyser,
-    channelId,
-    setParticipants,
-    peersRef,
-  });
-
-  const { createPeer, renegotiate, swapAudioTrack, cleanupPeers } = webrtc;
-  renegotiateRef.current = renegotiate;
-
   const screenShare = useScreenShare({
-    localStreamRef,
     peersRef,
     localVideoRef,
     renegotiate: useCallback(async () => renegotiateRef.current(), []),
     setError,
   });
 
-  const { peerQuality } = useVideoQuality({
-    screenOn: screenShare.screenOn,
-    joined,
-    peers,
-    peersRef,
+  const webrtc = useWebRTC({
+    myIdRef,
     localStreamRef,
+    screenStreamRef: screenShare.screenStreamRef,
+    screenQualityRef: screenShare.screenQualityRef,
+    codecModeRef: screenShare.codecModeRef,
+    mutedRef,
+    deafenedRef,
+    channelRef,
+    analysersRef,
+    audioContextRef,
+    setError,
+    setRemoteVideos,
+    setupAnalyser: useCallback((id: string, s: MediaStream) => setupSpeakingAnalyser(id, s, audioContextRef, analysersRef), [setupSpeakingAnalyser]),
+    peersRef,
   });
+
+  const { renegotiate, swapAudioTrack, cleanupPeers, setRemoteAudioMuted, syncPeers, handleOffer, handleAnswer, handleIce } = webrtc;
+  useEffect(() => { renegotiateRef.current = renegotiate; }, [renegotiate]);
+
+  const { peerQuality } = useVideoQuality({ joined, peers, peersRef });
 
   const { denoise, denoiseActive, toggleDenoise: toggleDenoiseHook, initDenoise, cleanupDenoise } = useNoiseSuppression({
     localStreamRef,
@@ -117,21 +125,20 @@ export default function VoiceChannel({ channelId, username, status, channelName,
 
   useEffect(() => {
     if (!myIdRef.current) myIdRef.current = `${username}-${Math.random().toString(36).slice(2, 7)}`;
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Vídeo local: tela tem prioridade; câmera aparece no canto
   useEffect(() => {
     const v = localVideoRef.current;
     if (!v) return;
-    if (cameraOn || screenShare.screenOn) {
-      const vt = localStreamRef.current?.getVideoTracks()[0];
-      if (vt && (v.srcObject as MediaStream | null)?.getVideoTracks()[0] !== vt) {
+    const vt = screenShare.screenOn ? screenShare.screenTrackRef.current : cameraOn ? cameraTrackRef.current : null;
+    if (vt) {
+      if ((v.srcObject as MediaStream | null)?.getVideoTracks()[0] !== vt) {
         v.srcObject = new MediaStream([vt]);
         v.play().catch(() => {});
       }
-    } else {
-      if (v.srcObject) v.srcObject = null;
-    }
-  }, [cameraOn, screenShare.screenOn, joined]);
+    } else if (v.srcObject) v.srcObject = null;
+  }, [cameraOn, screenShare.screenOn, joined, screenShare.screenTrackRef]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -139,12 +146,28 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     if (!v) return;
     const src = expanded === "local"
       ? localVideoRef.current?.srcObject as MediaStream | null
-      : remoteStreams[expanded] || null;
+      : (() => { const pr = peers.find((p) => p.id === expanded); return playable(pickPeerVideos(remoteVideos[expanded], pr?.screenId, pr?.cameraId).main); })();
     if (src && v.srcObject !== src) {
       v.srcObject = src;
       v.play().catch(() => {});
     }
-  }, [expanded, remoteStreams, cameraOn, screenShare.screenOn]);
+  }, [expanded, remoteVideos, peers, cameraOn, screenShare.screenOn]);
+
+  // Estado visível para os outros (mutado, surdo, qual stream é a tela)
+  const trackPresence = () => {
+    channelRef.current?.track({
+      id: myIdRef.current,
+      username,
+      avatar: avatar || "😎",
+      muted: mutedRef.current,
+      deafened: deafenedRef.current,
+      screenId: screenShare.screenStreamRef.current?.id || null,
+      cameraId: cameraTrackRef.current ? localStreamRef.current?.id || null : null,
+    });
+  };
+  const trackPresenceRef = useRef(trackPresence);
+  useEffect(() => { trackPresenceRef.current = trackPresence; });
+  useEffect(() => { if (joined) trackPresenceRef.current(); }, [screenShare.screenOn, cameraOn, joined]);
 
   const maybeEndCall = (cid?: string | null) => {
     const target = cid || sessionChannelRef.current || channelId;
@@ -175,8 +198,10 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       localStreamRef.current.getTracks().forEach((t) => t.stop());
       localStreamRef.current = null;
     }
+    cameraTrackRef.current = null;
+    screenShare.cleanupScreen();
     if (localVideoRef.current) localVideoRef.current.srcObject = null;
-    setRemoteStreams({});
+    setRemoteVideos({});
     setParticipants(sessionChannelRef.current || channelId, []);
   };
 
@@ -192,7 +217,24 @@ export default function VoiceChannel({ channelId, username, status, channelName,
 
   useEffect(() => {
     return () => { cleanupAndLeave(); cleanedUpRef.current = false; };
-  }, []);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Batimento: mantém a sessão "viva" no banco. Sessões sem batimento (aba
+  // fechada à força, queda) são limpas por voice_prune e somem das listas.
+  useEffect(() => {
+    if (!joined || !sessionChannel) return;
+    const beat = async () => {
+      const { data: { session } } = await supabase.auth.getSession();
+      if (!session) return;
+      authRef.current = { userId: session.user.id, token: session.access_token };
+      await supabase.from("voice_sessions").upsert(
+        { channel_id: sessionChannel, user_id: session.user.id, username, last_seen: new Date().toISOString() },
+        { onConflict: "channel_id,user_id" },
+      );
+    };
+    const iv = setInterval(() => { beat().catch(() => {}); }, VOICE_HEARTBEAT_MS);
+    return () => clearInterval(iv);
+  }, [joined, sessionChannel, supabase, username]);
 
   useEffect(() => {
     const handleOffline = () => {
@@ -201,28 +243,42 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         setError("Desconectado da voz porque ficou sem internet");
       }
     };
-    const handleBeforeUnload = () => {
+    // Fechar a aba: sai da sessão no banco (keepalive sobrevive ao fechamento)
+    const handlePageHide = () => {
       if (!joined) return;
+      const cid = sessionChannelRef.current;
+      const auth = authRef.current;
+      const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
+      const key = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY || process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY;
+      if (cid && auth && url && key) {
+        try {
+          fetch(`${url}/rest/v1/voice_sessions?channel_id=eq.${encodeURIComponent(cid)}&user_id=eq.${encodeURIComponent(auth.userId)}`, {
+            method: "DELETE",
+            keepalive: true,
+            headers: { apikey: key, Authorization: `Bearer ${auth.token}` },
+          }).catch(() => {});
+        } catch {}
+      }
       cleanupPeers();
     };
     window.addEventListener("offline", handleOffline);
-    window.addEventListener("beforeunload", handleBeforeUnload);
+    window.addEventListener("pagehide", handlePageHide);
     return () => {
       window.removeEventListener("offline", handleOffline);
-      window.removeEventListener("beforeunload", handleBeforeUnload);
+      window.removeEventListener("pagehide", handlePageHide);
     };
-  }, [joined, channelId, supabase]);
+  }, [joined, cleanupPeers]);
 
   const testMic = async () => {
     setError("Testando microfone...");
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("Seu navegador não suporta microfone ou não está em HTTPS. Use Chrome/Firefox no https://wellcord.vercel.app");
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("Seu navegador não suporta microfone ou a página não está em HTTPS. Use Chrome, Edge ou Firefox.");
       const s = await navigator.mediaDevices.getUserMedia({ audio: true });
       s.getTracks().forEach((t) => t.stop());
       setError("✅ Microfone OK! Agora clique em Entrar na voz.");
     } catch (e: any) {
       console.error(e);
-      if (e.name === "NotFoundError") setError(`Nenhum microfone no PC. Plugue um headset ou teste no celular. Você ainda pode Entrar na voz como ouvinte.`);
+      if (e.name === "NotFoundError") setError("Nenhum microfone encontrado. Plugue um headset ou teste no celular. Você ainda pode entrar na voz como ouvinte.");
       else setError(`Teste falhou: ${e.name}: ${e.message}. Veja o cadeado 🔒 > Microfone > Permitir ou teste no celular.`);
     }
   };
@@ -238,6 +294,8 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     setSessionChannel(channelId);
     if (!myIdRef.current) myIdRef.current = `${username}-${Math.random().toString(36).slice(2, 7)}`;
     setError("");
+    mutedRef.current = false;
+    deafenedRef.current = false;
     let stream: MediaStream | null = null;
     try {
       if (!asListener) {
@@ -246,98 +304,72 @@ export default function VoiceChannel({ channelId, username, status, channelName,
           stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: !denoise, autoGainControl: true }, video: false });
         } catch (e: any) {
           if (e.name === "NotFoundError") {
-            setError("Sem microfone, entrando como ouvinte. Voce ouve mas nao fala. Plugue um mic para falar.");
+            setError("Sem microfone: entrando como ouvinte. Você ouve, mas não fala. Plugue um microfone para falar.");
           } else throw e;
         }
       }
       localStreamRef.current = stream;
       rawStreamRef.current = stream;
       if (stream) await initDenoise(stream);
-      else {
-        // denoise state managed by hook
-      }
-      if (localStreamRef.current) setupSpeakingAnalyser("local", localStreamRef.current, audioContextRef, analysersRef);
+      // "Falando" pelo mic cru: continua funcionando ao ligar/desligar o RNNoise
+      if (rawStreamRef.current) setupSpeakingAnalyser("local", rawStreamRef.current, audioContextRef, analysersRef);
       if (channelRef.current) { try { supabase.removeChannel(channelRef.current); } catch {} channelRef.current = null; }
       const ch = supabase.channel(`voice:${channelId}`, { config: { presence: { key: myIdRef.current }, broadcast: { self: false } } });
       channelRef.current = ch;
 
-      ch.on("broadcast", { event: "offer" }, async ({ payload }: any) => {
-        if (payload.to !== myIdRef.current) return;
-        const pc = createPeer(payload.from, false);
-        const polite = myIdRef.current < payload.from;
-        try {
-          if (pc!.signalingState !== "stable") {
-            if (!polite) return;
-            if (screenShare.screenOn) return;
-            await pc!.setLocalDescription({ type: "rollback" });
-          }
-          await pc!.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-          const answer = await pc!.createAnswer();
-          await pc!.setLocalDescription(answer);
-          ch.send({ type: "broadcast", event: "answer", payload: { from: myIdRef.current, to: payload.from, sdp: answer } });
-        } catch (e) {
-          console.warn(`[voz] oferta de ${payload.from} ignorada (glare resolvido pelo outro lado)`);
-        }
+      ch.on("broadcast", { event: "offer" }, ({ payload }: any) => {
+        if (payload?.to === myIdRef.current && payload.sdp) handleOffer(payload.from, payload.sdp);
       });
-
-      ch.on("broadcast", { event: "answer" }, async ({ payload }: any) => {
-        if (payload.to !== myIdRef.current) return;
-        const pc = peersRef.current.get(payload.from);
-        if (!pc) return;
-        if (pc.signalingState !== "have-local-offer") return;
-        try {
-          await pc.setRemoteDescription(new RTCSessionDescription(payload.sdp));
-        } catch (e) {
-          console.warn(`[voz] resposta de ${payload.from} ignorada (fora de hora)`);
-        }
+      ch.on("broadcast", { event: "answer" }, ({ payload }: any) => {
+        if (payload?.to === myIdRef.current && payload.sdp) handleAnswer(payload.from, payload.sdp);
       });
-
-      ch.on("broadcast", { event: "ice" }, async ({ payload }: any) => {
-        if (payload.to !== myIdRef.current) return;
-        const pc = peersRef.current.get(payload.from);
-        if (!pc || !payload.candidate) return;
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(payload.candidate));
-        } catch {}
+      ch.on("broadcast", { event: "ice" }, ({ payload }: any) => {
+        if (payload?.to === myIdRef.current) handleIce(payload.from, payload.candidate);
       });
 
       ch.on("presence", { event: "sync" }, () => {
         if (cleanedUpRef.current) return;
         const state: any = ch.presenceState();
-        const seen = new Map<string, { username: string; avatar: string }>();
-        Object.values(state).forEach((arr: any) =>
-          (arr as any[]).forEach((p: any) => {
-            const pid = p.id || p.user_id;
-            if (pid && !seen.has(pid)) seen.set(pid, { username: p.username || pid.split("-")[0], avatar: p.avatar || "😎" });
-          })
-        );
-        const ids = [...seen.keys()];
-        ids.forEach((id) => {
-          if (id === myIdRef.current) return;
-          if (!peersRef.current.has(id)) createPeer(id, true);
+        const seen = new Map<string, Peer>();
+        Object.values(state).forEach((arr: any) => {
+          const metas = arr as any[];
+          const p = metas[metas.length - 1]; // estado mais recente
+          const pid = p?.id || p?.user_id;
+          if (!pid) return;
+          seen.set(pid, {
+            id: pid,
+            username: p.username || pid.split("-")[0],
+            avatar: p.avatar || "😎",
+            muted: !!p.muted,
+            deafened: !!p.deafened,
+            screenId: p.screenId === undefined ? undefined : p.screenId || null,
+            cameraId: p.cameraId === undefined ? undefined : p.cameraId || null,
+          });
         });
-        peersRef.current.forEach((_, id) => {
-          if (!ids.includes(id)) {
-            peersRef.current.get(id)?.close();
-            peersRef.current.delete(id);
-          }
-        });
-        const peerList = ids.map((id) => ({ id, username: seen.get(id)?.username || id.split("-")[0], avatar: seen.get(id)?.avatar || "😎" }));
+        syncPeers([...seen.keys()]);
+        const peerList = [...seen.values()];
         setPeers(peerList.filter((p) => p.id !== myIdRef.current));
         setParticipants(channelId, peerList);
       });
 
       ch.subscribe(async (status: string) => {
         if (status === "SUBSCRIBED") {
-          await ch.track({ id: myIdRef.current, username, avatar: avatar || "😎" });
-          const { data: { user } } = await supabase.auth.getUser();
-          if (user) {
+          trackPresence();
+          const { data: { session } } = await supabase.auth.getSession();
+          const user = session?.user;
+          if (user && session) {
+            authRef.current = { userId: user.id, token: session.access_token };
+            // Limpa sessões abandonadas antes de decidir se a chamada é nova
+            try { await supabase.rpc("voice_prune", { p_channel: channelId }); } catch {}
             await supabase.from("voice_sessions").delete().eq("channel_id", channelId).eq("user_id", user.id);
             const { count } = await supabase.from("voice_sessions").select("user_id", { count: "exact", head: true }).eq("channel_id", channelId);
             if (!count) {
               await supabase.from("voice_calls").upsert({ channel_id: channelId, started_at: new Date().toISOString() }, { onConflict: "channel_id" });
             }
-            await supabase.from("voice_sessions").upsert({ channel_id: channelId, user_id: user.id, username, joined_at: new Date().toISOString() }, { onConflict: "channel_id,user_id" });
+            const now = new Date().toISOString();
+            const { error: upErr } = await supabase.from("voice_sessions").upsert({ channel_id: channelId, user_id: user.id, username, joined_at: now, last_seen: now }, { onConflict: "channel_id,user_id" });
+            // Banco sem a coluna last_seen (migração pendente): grava sem ela
+            if (upErr) await supabase.from("voice_sessions").upsert({ channel_id: channelId, user_id: user.id, username, joined_at: now }, { onConflict: "channel_id,user_id" });
           }
           setJoined(true);
           startSpeakingLoop(analysersRef, channelRef);
@@ -366,13 +398,15 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     setJoined(false);
     setPeers([]);
     setExpanded(null);
+    setHiddenVideo({});
     setCameraOn(false);
-    screenShare.cleanupScreen();
+    mutedRef.current = false;
+    deafenedRef.current = false;
     setMuted(false);
     setDeafened(false);
   };
 
-  useEffect(() => { leaveRef.current = leave; mutedRef.current = muted; });
+  useEffect(() => { leaveRef.current = leave; });
 
   useEffect(() => {
     if (!window.wellcord) return;
@@ -380,14 +414,14 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       try {
         const raw = localStorage.getItem("wellcord-ptt");
         const enabled = raw ? JSON.parse(raw).enabled : false;
-        if (enabled && channelRef.current) toggleMute();
+        if (enabled && channelRef.current) controlsRef.current?.toggleMute();
       } catch {}
     });
     const offCtl = window.wellcord.voice.onControl((action) => {
       if (action === "leave") leaveRef.current();
     });
     return () => { offPtt(); offCtl(); };
-  }, []);
+  }, [controlsRef]);
 
   const toggleHideVideo = (peerId: string) => {
     setHiddenVideo((prev) => {
@@ -403,19 +437,39 @@ export default function VoiceChannel({ channelId, username, status, channelName,
     else expandedRef.current.requestFullscreen().catch(() => {});
   };
 
+  const setMicEnabled = (on: boolean) => {
+    localStreamRef.current?.getAudioTracks().forEach((t) => { t.enabled = on; });
+  };
+
   const toggleMute = () => {
-    const enabled = !mutedRef.current;
-    if (localStreamRef.current) localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = !enabled));
-    mutedRef.current = enabled;
-    setMuted(enabled);
-    if (channelRef.current) channelRef.current.track({ id: myIdRef.current, username, avatar: avatar || "😎", muted: enabled });
+    if (deafenedRef.current) {
+      // Desmutar estando surdo também volta a ouvir (como no Discord)
+      deafenedRef.current = false;
+      setDeafened(false);
+      setRemoteAudioMuted(false);
+      mutedRef.current = false;
+    } else {
+      mutedRef.current = !mutedRef.current;
+    }
+    setMuted(mutedRef.current);
+    setMicEnabled(!mutedRef.current);
+    trackPresence();
   };
 
   const toggleDeafen = () => {
-    const v = !deafened;
-    setDeafened(v);
-    if (localStreamRef.current) localStreamRef.current.getAudioTracks().forEach((t) => (t.enabled = v ? false : !mutedRef.current));
-    if (v && !mutedRef.current) { mutedRef.current = true; setMuted(true); }
+    const next = !deafenedRef.current;
+    deafenedRef.current = next;
+    setDeafened(next);
+    setRemoteAudioMuted(next);
+    if (next) {
+      mutedBeforeDeafenRef.current = mutedRef.current;
+      mutedRef.current = true;
+    } else {
+      mutedRef.current = mutedBeforeDeafenRef.current; // volta ao mute de antes
+    }
+    setMuted(mutedRef.current);
+    setMicEnabled(!mutedRef.current);
+    trackPresence();
   };
 
   useEffect(() => {
@@ -430,34 +484,45 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       muted,
       deafened,
     } as any);
-  }, [joined, muted, deafened, sessionChannel, channelId]);
+  }, [joined, muted, deafened, sessionChannel, channelId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const stopCamera = async () => {
+    const t = cameraTrackRef.current;
+    cameraTrackRef.current = null;
+    if (t) {
+      t.onended = null;
+      t.stop();
+      try { localStreamRef.current?.removeTrack(t); } catch {}
+      // Só a câmera: a transmissão de tela continua
+      peersRef.current.forEach((pc) => {
+        pc.getSenders().filter((s) => s.track === t).forEach((s) => { try { pc.removeTrack(s); } catch {} });
+      });
+    }
+    setCameraOn(false);
+    await renegotiate();
+  };
 
   const toggleCamera = async () => {
-    if (cameraOn) {
-      localStreamRef.current?.getVideoTracks().forEach((t) => { t.stop(); try { localStreamRef.current?.removeTrack(t); } catch {} });
-      peersRef.current.forEach((pc) => {
-        pc.getSenders().filter((s) => s.track?.kind === "video").forEach((s) => { try { pc.removeTrack(s); } catch {} });
-      });
-      if (localVideoRef.current && !screenShare.screenOn) { localVideoRef.current.srcObject = null; localVideoRef.current.pause(); }
-      setCameraOn(false);
-      await renegotiate();
-      return;
-    }
+    if (cameraOn) { await stopCamera(); return; }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 }, audio: false });
-      const track = stream.getVideoTracks()[0];
+      const cam = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 360 }, audio: false });
+      const track = cam.getVideoTracks()[0];
       if (!localStreamRef.current) localStreamRef.current = new MediaStream();
-      localStreamRef.current.addTrack(track);
-      if (localVideoRef.current && !screenShare.screenOn) {
-        localVideoRef.current.srcObject = new MediaStream([track]);
-        await localVideoRef.current.play().catch(() => {});
-      }
+      const local = localStreamRef.current;
+      local.addTrack(track);
+      cameraTrackRef.current = track;
+      track.onended = () => { if (cameraTrackRef.current === track) stopCamera(); }; // câmera desconectada
       peersRef.current.forEach((pc) => {
-        pc.addTrack(track, localStreamRef.current!);
+        try { pc.addTrack(track, local); } catch {}
+        tuneVideoSender(pc, track, { screen: false, maxBitrate: VIDEO_BITRATE.camera }).catch(() => {});
       });
       setCameraOn(true);
       await renegotiate();
-    } catch (e: any) { setError(e.message); }
+    } catch (e: any) {
+      if (e?.name === "NotAllowedError") setError("Permissão da câmera negada. Clique no cadeado 🔒 > Câmera > Permitir.");
+      else if (e?.name === "NotFoundError") setError("Nenhuma câmera encontrada.");
+      else setError(e?.message || "Erro ao ligar a câmera");
+    }
   };
 
   const toggleDenoiseUI = () => toggleDenoiseHook(joined, setError);
@@ -492,7 +557,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         </button>
         <button onClick={() => join(true)} className="bg-accent hover:bg-accent-hover text-white px-6 py-2 rounded-full text-sm">Entrar como ouvinte</button>
         <button onClick={testMic} className="bg-surface-hover hover:bg-surface-active text-white px-6 py-2 rounded-full text-sm">Testar microfone</button>
-        <p className="text-xs text-zinc-400">Seu navegador vai pedir permissao do microfone - Abra F12 para ver logs</p>
+        <p className="text-xs text-zinc-400">Seu navegador vai pedir permissão para usar o microfone.</p>
         {!hasTurnConfigured() && <p className="text-[11px] text-amber-400/80 max-w-md">Modo STUN: voz direta funciona na maioria das redes. Atrás de NAT restrito pode falhar — TURN será ativado pelo admin em breve.</p>}
       </div>
     );
@@ -530,14 +595,14 @@ export default function VoiceChannel({ channelId, username, status, channelName,
 
       {expanded && (() => {
         const isLocal = expanded === "local";
-        const remote = !isLocal ? remoteStreams[expanded] : null;
-        const hasRemoteVideo = !!remote && remote.getVideoTracks().some((t) => t.readyState === "live") && !hiddenVideo[expanded];
-        const showVideo = isLocal ? (cameraOn || screenShare.screenOn) : hasRemoteVideo;
         const peer = !isLocal ? peers.find((p) => p.id === expanded) : null;
+        const remote = !isLocal ? pickPeerVideos(remoteVideos[expanded], peer?.screenId, peer?.cameraId).main : null;
+        const hasRemoteVideo = !!remote && !hiddenVideo[expanded];
+        const showVideo = isLocal ? (cameraOn || screenShare.screenOn) : hasRemoteVideo;
         return (
           <div ref={expandedRef} className="w-full h-[48vh] min-h-[300px] bg-black rounded-lg overflow-hidden relative group shrink-0">
             {showVideo ? (
-              <video ref={expandedVideoRef} autoPlay playsInline muted={isLocal} className="w-full h-full object-contain bg-black" />
+              <video ref={expandedVideoRef} autoPlay playsInline muted className="w-full h-full object-contain bg-black" />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-surface">
                 <Avatar src={isLocal ? avatar : peer?.avatar} name={isLocal ? username : peer?.username} className="w-24 h-24 rounded-full text-4xl" />
@@ -566,7 +631,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
                 <video ref={localVideoRef} autoPlay playsInline muted className="w-full h-full object-cover" />
                 {cameraOn && <video ref={(el) => {
                   if (el) {
-                    const camTrack = localStreamRef.current?.getVideoTracks().find(t => t !== screenShare.screenTrackRef.current);
+                    const camTrack = cameraTrackRef.current;
                     if (camTrack && (!el.srcObject || (el.srcObject as MediaStream).getVideoTracks()[0] !== camTrack)) {
                       el.srcObject = new MediaStream([camTrack]);
                       el.play().catch(() => {});
@@ -587,25 +652,31 @@ export default function VoiceChannel({ channelId, username, status, channelName,
           <span className={`text-xs px-2 py-0.5 rounded-full ${muted ? "bg-danger" : speaking["local"] ? "bg-success animate-pulse" : "bg-zinc-600"} text-white`}>{muted ? "Mutado" : speaking["local"] ? "Falando..." : "Conectado"}</span>
         </div>
         {peers.map((p) => {
-          const stream = remoteStreams[p.id];
-          const hasVideo = !!stream && stream.getVideoTracks().some((t) => t.readyState === "live" && t.enabled) && !hiddenVideo[p.id];
+          // Áudio toca pelo <audio> escondido: os <video> ficam sempre mudos
+          // (antes o som saía dobrado e continuava mesmo com "surdo").
+          const picked = hiddenVideo[p.id] ? { main: null, pip: null } : pickPeerVideos(remoteVideos[p.id], p.screenId, p.cameraId);
+          const vids = { main: playable(picked.main), pip: playable(picked.pip) };
+          const attach = (stream: MediaStream | null) => (el: HTMLVideoElement | null) => {
+            if (el && stream && el.srcObject !== stream) {
+              el.srcObject = stream;
+              el.play().catch(() => {});
+            }
+          };
           return (
             <div key={p.id} onClick={() => setExpanded(p.id)} className={`bg-surface rounded-lg p-3 flex flex-col items-center gap-2 border-2 cursor-pointer hover:brightness-110 ${speaking[p.id] ? "border-success shadow-lg shadow-success/30" : "border-transparent"} ${expanded === p.id ? "ring-2 ring-accent" : ""}`}>
               <div className="w-full aspect-video bg-black rounded overflow-hidden relative group">
-                {hasVideo ? (
-                  <video
-                    ref={(el) => {
-                      if (el && stream) {
-                        if (el.srcObject !== stream) el.srcObject = stream;
-                        el.play().catch(() => {});
-                      }
-                    }}
-                    autoPlay
-                    playsInline
-                    className="w-full h-full object-cover"
-                  />
+                {vids.main ? (
+                  <>
+                    <video ref={attach(vids.main)} autoPlay playsInline muted className="w-full h-full object-cover" />
+                    {vids.pip && <video ref={attach(vids.pip)} autoPlay playsInline muted className="absolute bottom-2 right-2 w-1/4 aspect-video rounded border border-white/20 object-cover bg-black" />}
+                  </>
                 ) : (
                   <div className={`w-full h-full flex items-center justify-center ${speaking[p.id] ? "ring-4 ring-success animate-pulse" : ""} bg-surface-active`}><Avatar src={p.avatar} name={p.username} className="w-16 h-16 rounded-full text-3xl" /></div>
+                )}
+                {(p.muted || p.deafened) && (
+                  <span className="absolute bottom-1 right-1 bg-black/60 text-danger p-1 rounded-full flex gap-0.5" title={p.deafened ? "Surdo" : "Mutado"}>
+                    {p.deafened ? <HeadphoneOff className="w-3 h-3" /> : <MicOff className="w-3 h-3" />}
+                  </span>
                 )}
                 <span className="absolute bottom-1 left-1 bg-black/60 text-white text-xs px-1.5 py-0.5 rounded">{p.username}</span>
                 {peerQuality[p.id] && (
@@ -622,7 +693,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
                   {hiddenVideo[p.id] ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
                 </button>
               </div>
-              <span className={`text-xs px-2 py-0.5 rounded-full ${speaking[p.id] ? "bg-success animate-pulse text-white" : "bg-zinc-700 text-zinc-400"}`}>{speaking[p.id] ? "Falando..." : hiddenVideo[p.id] ? "Somente áudio" : "Conectado"}</span>
+              <span className={`text-xs px-2 py-0.5 rounded-full ${speaking[p.id] ? "bg-success animate-pulse text-white" : "bg-zinc-700 text-zinc-400"}`}>{speaking[p.id] ? "Falando..." : p.deafened ? "Surdo" : p.muted ? "Mutado" : hiddenVideo[p.id] ? "Somente áudio" : "Conectado"}</span>
             </div>
           );
         })}
@@ -637,11 +708,11 @@ export default function VoiceChannel({ channelId, username, status, channelName,
         <button onClick={toggleCamera} className={`w-11 h-11 rounded-full flex items-center justify-center ${cameraOn ? "bg-success text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={cameraOn ? "Desligar câmera" : "Ligar câmera"}>
           {cameraOn ? <Video className="w-5 h-5" /> : <VideoOff className="w-5 h-5" />}
         </button>
-        <button onClick={() => screenShare.toggleScreen(cameraOn)} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenShare.screenOn ? "bg-success text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={screenShare.screenOn ? "Parar tela" : "Compartilhar tela"}>
+        <button onClick={() => screenShare.toggleScreen()} className={`w-11 h-11 rounded-full flex items-center justify-center ${screenShare.screenOn ? "bg-success text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={screenShare.screenOn ? "Parar tela" : "Compartilhar tela"}>
           {screenShare.screenOn ? <MonitorOff className="w-5 h-5" /> : <Monitor className="w-5 h-5" />}
         </button>
-        <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-danger text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title="Surdo">
-          <Headphones className="w-5 h-5" />
+        <button onClick={toggleDeafen} className={`w-11 h-11 rounded-full flex items-center justify-center ${deafened ? "bg-danger text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={deafened ? "Voltar a ouvir" : "Ficar surdo"}>
+          {deafened ? <HeadphoneOff className="w-5 h-5" /> : <Headphones className="w-5 h-5" />}
         </button>
         <button onClick={toggleDenoiseUI} className={`w-11 h-11 rounded-full flex items-center justify-center ${denoiseActive ? "bg-success text-white" : "bg-surface hover:bg-surface-hover text-foreground"}`} title={denoiseActive ? "Supressão de ruído RNNoise ATIVADA (clique p/ desligar)" : "Supressão de ruído desligada (clique p/ ativar RNNoise)"}>
           <Waves className="w-5 h-5" />
@@ -652,7 +723,7 @@ export default function VoiceChannel({ channelId, username, status, channelName,
       {screenShare.showScreenPicker && (
         <ScreenPickerModal
           sources={screenShare.screenSources}
-          onPick={(id) => screenShare.pickAndShare(id, cameraOn)}
+          onPick={(id) => screenShare.pickAndShare(id)}
           onClose={() => screenShare.setShowScreenPicker(false)}
         />
       )}
